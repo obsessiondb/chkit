@@ -105,6 +105,5 @@ test('rejects only what every ClickHouse version rejects', () => {
   expect(problems({ ...n, defaultKind: 'EPHEMERAL', default: 1 })).toEqual([])
   expect(problems({ ...n, defaultKind: 'ALIAS', default: { expression: 'id' } })).toEqual([])
   expect(problems({ ...n, name: 'to', type: 'DateTime', ttl: 'to + INTERVAL 1 DAY' })).toEqual([])
-  // A unit named like the column does not read it.
   expect(problems({ ...n, name: 'day' }, { partitionBy: 'toStartOfInterval(ts, INTERVAL 1 day)' })).toEqual([])
 })

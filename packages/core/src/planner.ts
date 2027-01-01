@@ -165,8 +165,7 @@ function pushCreateOperation(
   })
 }
 
-// ClickHouse accepts a new sorting column only in the ALTER that adds it.
-// Engines that merge rows by sorting key would also change their grouping.
+// ClickHouse accepts a new sorting column only in the ALTER that adds it. Engines that merge rows by sorting key would also change their grouping.
 function sortingKeyAddition(oldDef: TableDefinition, newDef: TableDefinition): ColumnDefinition | undefined {
   if (!['MergeTree', 'ReplicatedMergeTree', 'SharedMergeTree'].includes(engineName(newDef.engine))) return
   if (!oldDef.orderBy.length || newDef.orderBy.length < 2) return
@@ -185,8 +184,7 @@ function sortingKeyAddition(oldDef: TableDefinition, newDef: TableDefinition): C
   // Older snapshots split array literals across several entries.
   const prefixLength = splitTopLevelComma(prefix).length
   if (newDef.orderBy.length <= prefixLength) return
-  // MODIFY ORDER BY cannot parse directions. A single tuple becomes a
-  // nested key when another item follows it.
+  // MODIFY ORDER BY cannot parse directions, and a single tuple becomes a nested key when another item follows it.
   if (findTopLevelSQLPattern(prefix, /^(?:asc|desc)(?:ending)?\s*(?:,|$)/i)) return
   if (prefixLength === 1) {
     const part = stripAllWrappingParens(prefix)
@@ -216,7 +214,7 @@ function requiresTableRecreate(oldDef: TableDefinition, newDef: TableDefinition,
       oldValue: keyFingerprint(oldDef, oldDef.uniqueKey, 'stored'),
       newValue: keyFingerprint(newDef, newDef.uniqueKey, 'stored'),
     },
-    // ClickHouse refuses to change or reset these on an existing table (#466).
+    // ClickHouse refuses to change or reset these on an existing table.
     {
       oldValue: readonlySettingsFingerprint(oldDef.settings),
       newValue: readonlySettingsFingerprint(newDef.settings),
@@ -224,11 +222,7 @@ function requiresTableRecreate(oldDef: TableDefinition, newDef: TableDefinition,
   ])
 }
 
-/**
- * A Distributed table stores no rows, and DROP sends the inserts it still
- * queues to the shards (flush_on_detach, on by default), so recreating one to
- * change its engine arguments loses no data. Every other table loses its rows.
- */
+/** Recreating a Distributed table loses no data: DROP sends its queued inserts to the shards, unless flush_on_detach is off. */
 function recreateDropRisk(oldDef: TableDefinition): RiskLevel {
   if (!isDistributedEngine(oldDef.engine)) return 'danger'
   const flushOnDetach = oldDef.settings?.flush_on_detach
@@ -247,11 +241,7 @@ function isCommentOnlyChange(oldCol: ColumnDefinition, newCol: ColumnDefinition)
   return shapeKey(oldRest) === shapeKey(newRest)
 }
 
-/**
- * A comment change on a table, view, materialized view or dictionary is an
- * ALTER of the object in place: recreating a materialized view would lose the
- * rows its source receives in between.
- */
+/** Altered in place: recreating a materialized view would lose the rows its source receives in between. */
 function diffComment(oldDef: DatabaseObject, newDef: DatabaseObject): MigrationOperation[] {
   if (oldDef.comment === newDef.comment) return []
   return [
@@ -265,9 +255,7 @@ function diffComment(oldDef: DatabaseObject, newDef: DatabaseObject): MigrationO
 }
 
 function renderRenameColumnSuggestionSQL(table: TableDefinition, from: string, to: string): string {
-  // IF EXISTS makes the rename idempotent: once it has run (the `from` column is
-  // gone), a replay after a partial migration failure is a safe no-op rather
-  // than an "unknown identifier" brick. ClickHouse supports the clause.
+  // IF EXISTS makes a replay after a partial migration failure a safe no-op.
   return `ALTER TABLE ${renderQualifiedName(table.database, table.name)} RENAME COLUMN IF EXISTS ${quoteIdentifier(from)} TO ${quoteIdentifier(to)};`
 }
 
@@ -343,11 +331,7 @@ function recreateMaterializedView(newDef: MaterializedViewDefinition): Migration
   ]
 }
 
-/**
- * MODIFY QUERY keeps a view feeding its target, so a new query misses no INSERT.
- * A query that names a table without its database could then read another one,
- * so its view is recreated.
- */
+/** MODIFY QUERY keeps the view feeding its target, so no INSERT is missed. A query that names a table without its database could then read another one, so its view is recreated. */
 function diffMaterializedView(
   oldDef: MaterializedViewDefinition,
   newDef: MaterializedViewDefinition
@@ -388,12 +372,7 @@ function diffMaterializedView(
   return [...queryOps, ...refreshOps, ...diffComment(oldDef, newDef)]
 }
 
-/**
- * Plans changed materialized views once the other operations are known, and
- * recreates a view whose new query is not valid until the migration has run, or
- * whose old query would break before that. `changedObjects` are renamed or have
- * column statements, which affects both.
- */
+/** Recreates a view whose new query is not valid until the migration has run, or whose old query would break before that. */
 function diffMaterializedViews(
   views: ReadonlyArray<[MaterializedViewDefinition, MaterializedViewDefinition]>,
   operations: readonly MigrationOperation[],
@@ -420,14 +399,11 @@ function diffMaterializedViews(
   for (const { key, operations } of plans) {
     if (operations.some((op) => op.type === 'drop_materialized_view')) dropped.add(key)
   }
-  // `reachable` follows every dependency, so one pass finds every reader of a recreated view.
   recreateReaders(oldGraph, dropped)
   return plans.flatMap((plan) => plan.operations)
 }
 
 function dictionaryComparisonShape(def: DictionaryDefinition, omitSource: boolean) {
-  // The comment is compared on its own (diffComment), so changing only it
-  // plans COMMENT, not a CREATE OR REPLACE.
   const { comment: _comment, createMode: _createMode, renamedFrom: _renamedFrom, source, ...rest } = def
   const shape = { ...rest, lifetime: dictionaryLifetimeFingerprint(def.lifetime) }
   return omitSource ? shape : { ...shape, source }
@@ -435,11 +411,7 @@ function dictionaryComparisonShape(def: DictionaryDefinition, omitSource: boolea
 
 const LIFETIME_RANGE_RE = /^MIN\s+(\S+)\s+MAX\s+(\S+)$|^MAX\s+(\S+)\s+MIN\s+(\S+)$/i
 
-/**
- * ClickHouse stores `LIFETIME(300)` as `LIFETIME(MIN 0 MAX 300)` and
- * `LIFETIME(MAX 300 MIN 10)` as `LIFETIME(MIN 10 MAX 300)`, so a dictionary
- * pulled back compares by that stored form.
- */
+/** ClickHouse stores `LIFETIME(300)` as `LIFETIME(MIN 0 MAX 300)`, and writes MIN first. */
 function dictionaryLifetimeFingerprint(lifetime: string): string {
   const trimmed = lifetime.trim()
   if (/^\d+$/.test(trimmed)) return `MIN 0 MAX ${trimmed}`
@@ -448,10 +420,7 @@ function dictionaryLifetimeFingerprint(lifetime: string): string {
   return range[1] !== undefined ? `MIN ${range[1]} MAX ${range[2]}` : `MIN ${range[4]} MAX ${range[3]}`
 }
 
-// chkit renders `INDEX name (expr)`. Stock ClickHouse stores `s` for `(s)`,
-// ObsessionDB keeps `(s)`, so the parentheses around the whole expression are
-// not compared (#512). Inside the rendered parentheses `(a, b)` and `a, b` are
-// the same tuple, and `((s))`, `(s)` and `s` the same expression.
+// Stock ClickHouse stores `s` for `INDEX name (s)`, ObsessionDB keeps `(s)`.
 function sameIndex(left: SkipIndexDefinition, right: SkipIndexDefinition): boolean {
   if (left.type === 'text' && right.type === 'text') return textIndexFingerprint(left) === textIndexFingerprint(right)
   const { expression: before, ...oldShape } = left
@@ -480,7 +449,6 @@ function diffDictionary(
   ]
 }
 
-/** Reports every blocked column of the table at once, not one per generate run. */
 function assertColumnKinds(newDef: TableDefinition, changes: NamedDiffChange<ColumnDefinition>[]): void {
   const issues = changes.flatMap(({ name, oldItem, newItem }): ValidationIssue[] => {
     const oldKind = oldItem.defaultKind ?? 'DEFAULT'
@@ -510,18 +478,15 @@ function columnChangeOperations(newDef: TableDefinition, { name, oldItem, newIte
     return ops
   }
   const removeExpression = renderAlterRemoveColumnExpression(newDef, newItem, oldItem)
-  // Its own operation: migrate pairs each `-- operation:` marker with exactly one statement.
+  // migrate pairs each `-- operation:` marker with exactly one statement.
   if (removeExpression) ops.push({ type: 'alter_table_modify_column', key, risk: 'caution', sql: removeExpression })
-  // MODIFY COLUMN without COMMENT keeps the old comment.
+  // MODIFY COLUMN without a COMMENT, CODEC or TTL keeps the stored one.
   if (removeComment) ops.push({ type: 'alter_table_modify_column', key, risk: 'safe', sql: renderAlterRemoveColumnComment(newDef, name) })
-  // MODIFY COLUMN without a codec keeps the stored one: a removal is always
-  // REMOVE CODEC, its own operation before any other change (#465).
+  // REMOVE CODEC runs before any other change of the column.
   const codecRemoved = Boolean(oldItem.codec) && !newItem.codec
   if (codecRemoved) ops.push({ type: 'alter_table_modify_column', key, risk: 'caution', sql: renderAlterRemoveCodec(newDef, name) })
-  // MODIFY COLUMN without a TTL keeps the stored one.
   const ttlRemoved = oldItem.ttl !== undefined && newItem.ttl === undefined
   if (ttlRemoved) ops.push({ type: 'alter_table_modify_column', key, risk: 'caution', sql: renderAlterRemoveColumnTTL(newDef, name) })
-  // The removals above already reach the schema when nothing else changed.
   const removed = { ...(removeComment && { comment: undefined }), ...(codecRemoved && { codec: undefined }), ...(ttlRemoved && { ttl: undefined }) }
   if ((codecRemoved || ttlRemoved) && shapeKey({ ...normalizeColumn(oldItem), ...removed }) === shapeKey({ ...normalizeColumn(newItem), ...removed })) return ops
   ops.push( {
@@ -536,7 +501,6 @@ function columnChangeOperations(newDef: TableDefinition, { name, oldItem, newIte
   return ops
 }
 
-/** The other changes of the renamed columns of a table that `renameChangedColumns` renamed. */
 export function planRenamedColumnChanges(renamed: TableDefinition, next: SchemaDefinition[], renames: readonly ColumnRename[]): MigrationOperation[] {
   const newDef = next.find((def): def is TableDefinition => def.kind === 'table' && def.database === renamed.database && def.name === renamed.name)
   if (!newDef) return []
@@ -773,7 +737,7 @@ type PlanDiffOptions = CanonicalizeOptions & {
   cluster?: string
   deferInitialLoadValidation?: boolean
   deferTypeChangeGroups?: boolean
-  /** Names from before each table or dictionary rename, mapped to the renamed definition's key. */
+  /** Names from before each rename, mapped to the renamed definition's key. */
   renamed?: ReadonlyMap<string, string>
 }
 
@@ -797,7 +761,6 @@ export function planDiff(
   }
   const oldMap = createMap(oldCanonical)
   const newMap = createMap(newCanonical)
-  // Renamed objects and tables with column statements.
   const changedObjects = new Set(options.renamed?.values())
   const operations: MigrationOperation[] = []
   const renameSuggestions: ColumnRenameSuggestion[] = []
@@ -931,15 +894,14 @@ function createOrderGraph(next: SchemaDefinition[], operations: MigrationOperati
   const order = buildDependencyGraph(next)
   const loads = new Set(next.filter((def) => def.kind === 'table' && def.as).map(definitionKey))
   if (!loads.size) return order
-  // Recreated views need the same inputs as new ones. Recreated tables never reload.
+  // Recreated tables never reload.
   for (const op of operations) if (op.type === 'drop_table') loads.delete(op.key)
   const paths = operations.filter((op) =>
     op.type === 'create_view' || op.type === 'create_materialized_view' || (op.type === 'create_table' && loads.has(op.key))
   )
   if (!paths.length) return order
   const { graph, reads } = possibleLoadSources(next)
-  // A possible reader cannot safely move ahead of the load. Validation checks
-  // the final order after scoping and rejects unresolved cycles.
+  // A possible reader cannot safely move ahead of the load; validation rejects the cycles this leaves.
   const readers = invertDependencyGraph(graph)
   const result = new Map(order)
   for (const { key } of paths) {
@@ -953,7 +915,6 @@ function createOrderGraph(next: SchemaDefinition[], operations: MigrationOperati
   return result
 }
 
-// The CLI checks the final operations after rename selection and --table filtering.
 export function assertInitialLoadsSafe(
   operations: MigrationOperation[],
   previous: SchemaDefinition[],
@@ -1012,16 +973,13 @@ export function assertInitialLoadsSafe(
   }
 }
 
-// Skip indexes, constraints and projections that read a column block its DROP
-// COLUMN (and a changed column's MODIFY), so their drops run before every other
-// ALTER. Their adds keep key order, which puts them after the column ALTERs.
+// Indexes, constraints and projections that read a column block its DROP and MODIFY, so their drops run before every other ALTER.
 const DEPENDENT_DROPS: ReadonlySet<MigrationOperation['type']> = new Set([
   'alter_table_drop_index',
   'alter_table_drop_constraint',
   'alter_table_drop_projection',
 ])
 
-// drop_* 0, alter_* 1, create_database 2, create_table 3, create_view 4, other creates 5.
 function operationRank(op: MigrationOperation): number {
   if (op.type.startsWith('drop_')) return 0
   if (op.type.startsWith('alter_')) return 1
@@ -1031,8 +989,7 @@ function operationRank(op: MigrationOperation): number {
   return 5
 }
 
-// The sort is stable, so operations that share a key keep the order diffTables
-// pushed them in: a column's REMOVE DEFAULT before its MODIFY COLUMN.
+// The sort is stable, so a column's REMOVE DEFAULT stays before its MODIFY COLUMN.
 export function operationKeyComparator(definitions: SchemaDefinition[]) {
   // Overlay requires its source databases to exist, including ones created implicitly.
   const overlays = new Set(definitions
@@ -1055,12 +1012,7 @@ export function alterRank(op: MigrationOperation): number {
   return DEPENDENT_DROPS.has(op.type) ? 0 : 1
 }
 
-/**
- * Reorders the drop and create segments of a (rank, key)-sorted plan by object
- * dependencies (#231): drops run dependents first, creates run dependencies
- * first. Alters and create_database keep their place, except that the column
- * statements of a table are ordered by the columns they read and remove.
- */
+/** Drops run dependents first, creates run dependencies first. */
 function orderOperations(
   sorted: MigrationOperation[],
   prerequisites: { drop: DependencyGraph; create: DependencyGraph } & ColumnStatementDefinitions

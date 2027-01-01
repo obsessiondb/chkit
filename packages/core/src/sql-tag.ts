@@ -13,7 +13,7 @@ export interface SQLFragment {
 
 type Interpolation = string | number | bigint | boolean | null | SQLFragment
 
-/** Compose schema SQL. Use query and p for parameters supplied at execution time. */
+/** For schema SQL. Use `query` and `p` for parameters supplied at execution time. */
 export const sql = Object.assign(tag, { id: identifier })
 
 export function schemaSQL(value: string | SQLFragment): string {
@@ -69,8 +69,7 @@ function render(value: Interpolation, position: number): string {
   }
 }
 
-// Check the assembled SQL so a token formed across a join (e.g. - followed
-// by a negative number forming --) cannot change how ClickHouse reads it.
+// Checks the assembled SQL: a token can form across a join, such as `--` from a - and a negative number.
 function validate(text: string, boundaries: number[]): void {
   let index = 0
   let hasCode = false

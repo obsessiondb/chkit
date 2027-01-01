@@ -1,9 +1,4 @@
-/**
- * Compare two strings by Unicode code point, matching Python's default
- * `str` ordering. `String.prototype.localeCompare` uses the host ICU data and
- * orders `_`, digits and case differently, which made the TypeScript and
- * Python implementations emit schema objects in different orders.
- */
+/** Python's `str` order, so chkit-py emits the same order; `localeCompare` depends on the host's ICU data. */
 export function compareCodePoints(a: string, b: string): number {
   let aIndex = 0
   let bIndex = 0

@@ -46,10 +46,7 @@ export function defineConfig<T extends ChxUserConfig>(config: ChxConfigInput<T>)
   return config
 }
 
-// A cluster name is interpolated into `ON CLUSTER '<name>'`, so constrain it to
-// the characters legal in a `remote_servers` key (an XML element name: letters,
-// digits, `_`, `-`, `.`) or a `{macro}` — injection-safe inside the single
-// quotes, while still failing fast on typos like quotes or whitespace.
+// Interpolated into `ON CLUSTER '<name>'`, so it must not allow quotes.
 const CLUSTER_NAME_PATTERN = /^([A-Za-z_][A-Za-z0-9_.-]*|\{[A-Za-z_][A-Za-z0-9_]*\})$/
 
 function assertValidClusterName(name: string): string {
@@ -72,8 +69,6 @@ export function resolveConfig(config: ChxUserConfig): ChxResolvedConfig {
   }
 
   return {
-    // In entry mode the entry module is the only schema source: its exported
-    // definitions are collected exactly like any other schema file.
     schema: config.entry !== undefined ? [config.entry] : schemaGlobs,
     entry: config.entry,
     outDir,
@@ -107,7 +102,6 @@ export function resolveConfig(config: ChxUserConfig): ChxResolvedConfig {
   }
 }
 
-/** The `index_granularity` chkit gives a MergeTree table that does not declare it. */
 export function configuredIndexGranularity(config: { clickhouse?: { indexGranularity?: number } }): number {
   return config.clickhouse?.indexGranularity ?? DEFAULT_INDEX_GRANULARITY
 }
@@ -120,9 +114,7 @@ function assertValidIndexGranularity(value: number | undefined): number {
   return value
 }
 
-// The client takes the protocol, and without a port the scheme's default port,
-// from the URL, so `secure` can only confirm the scheme. A contradicting value is
-// an error instead of a silent downgrade to plain HTTP or an ignored setting.
+// The client takes the protocol from the URL, so a contradicting `secure` would silently be ignored or downgrade to plain HTTP.
 function resolveSecure(clickhouse: ChxUserClickHouseConfig): boolean {
   const scheme = /^(https?):/i.exec(clickhouse.url)?.[1]?.toLowerCase()
   if (scheme === undefined) return clickhouse.secure ?? false
@@ -135,8 +127,7 @@ function resolveSecure(clickhouse: ChxUserClickHouseConfig): boolean {
   return fromUrl
 }
 
-// POSIX `path.join` that keeps a leading `//` (a Windows UNC root), written out
-// because importing `node:path` here breaks browser bundles of `@chkit/core`.
+// Importing `node:path` here breaks browser bundles of `@chkit/core`. Keeps a leading `//` (a Windows UNC root).
 function joinPath(dir: string, name: string): string {
   const root = /^\/\/[^/]/.test(dir) ? '//' : dir.startsWith('/') ? '/' : ''
   const absolute = root !== ''
@@ -170,7 +161,6 @@ function objectLocation({ database, renamedFrom }: SchemaObjectInput) {
   }
 }
 
-/** Defines a table. A column's `t` type renders as its ClickHouse type string. */
 export function table<const C extends ColumnInput>(input: KafkaTableInput<C>): TableDefinition & TableColumns<C>
 export function table<const C extends ColumnInput>(input: KeylessTableInput<C>): TableDefinition & TableColumns<C>
 export function table<const C extends ColumnInput>(input: TableInput<C>): TableDefinition & TableColumns<C>

@@ -24,40 +24,9 @@ import {
 } from './table-settings.js'
 
 /**
- * Zero-downtime cutover of a structural table change (`chkit generate
- * --cutover`). Writers keep inserting into the table the whole time.
- *
- * 1. Create a shadow table with the new definition and a mirror materialized
- *    view `FROM <table> TO <shadow>`, so every INSERT that starts from now on
- *    is written to both tables.
- * 2. Wait until every INSERT that was already running has finished: those
- *    built their pipeline before the mirror existed and are not mirrored.
- * 3. Snapshot the table's parts into a frozen copy (`ATTACH PARTITION ALL`,
- *    hard links) and wait for the INSERTs running at that moment, so every
- *    mirrored row of the snapshot has reached the shadow.
- * 4. Copy the snapshot rows whose unique key is not in the shadow yet. Rows
- *    inserted before the mirror are copied, mirrored rows are skipped, and a
- *    retried copy skips what an earlier attempt wrote.
- * 5. Verify per key that the shadow holds exactly the snapshot's rows.
- * 6. `EXCHANGE TABLES` the table and the shadow. Drop the mirror only once
- *    every INSERT that was running at the swap has finished: one that still
- *    writes to the old table would run the views but find no mirror, so its
- *    rows would look like those of an INSERT that ran no view (step 7).
- * 7. Reconcile: an INSERT builds its pipeline a few names at a time, so one
- *    that starts at the instant of the swap can resolve the table before it
- *    and the rest after it. It then writes its rows only to the old table:
- *    once, without running any view (the old table no longer has the name the
- *    views read from), or twice, with the views having run (the mirror wrote
- *    the second copy back to the old table). Once no INSERT runs that could
- *    still do that, the rows of the old table whose key the new one lacks are
- *    added to it: rows the old table holds once by an INSERT, which runs the
- *    table's materialized views; rows it holds twice by ATTACH PARTITION from
- *    a staging table, which does not run them a second time.
- * 8. The old table is kept as `<table>_previous` or dropped; the snapshot is
- *    dropped.
- *
- * The unique key is the boundary between mirrored and copied rows, so the
- * cutover requires it: no INSERT may reuse a key that already exists.
+ * The unique key is the boundary between mirrored and copied rows, so no INSERT may reuse a key that already exists.
+ * An INSERT that started before the mirror exists is not mirrored, so the snapshot waits for it. The mirror is dropped only once every INSERT running at the swap has finished.
+ * An INSERT that starts at the instant of the swap can write its rows only to the old table: once without running any view (reconciled by INSERT), or twice after running them (reconciled by ATTACH PARTITION, which does not run them again).
  */
 
 export type CutoverCopyMode = 'migration' | 'backfill'
@@ -69,29 +38,26 @@ export const CUTOVER_OLD_TABLE_MODES: readonly CutoverOldTableMode[] = ['keep', 
 export interface CutoverRequest {
   database: string
   table: string
-  /** Columns that identify a row; no two rows ever share them. */
+  /** No two rows ever share them. */
   key: string[]
 }
 
 export interface CutoverOptions {
   copy: CutoverCopyMode
   oldTable: CutoverOldTableMode
-  /** `clickhouse.cluster`: DDL runs ON CLUSTER and data steps run on every shard. */
   cluster?: string
-  /** `YYYYMMDDHHMMSS`, makes the temporary object names unique per cutover. */
+  /** `YYYYMMDDHHMMSS` */
   stamp: string
-  /** `clickhouse.indexGranularity`: what a table without `index_granularity` stores. Defaults to 8192. */
+  /** Defaults to 8192. */
   indexGranularity?: number
 }
 
 export interface CutoverNames {
-  /** Created with the new definition; after the swap it holds the old table. */
+  /** After the swap it holds the old table. */
   shadow: string
   mirror: string
   snapshot: string
-  /** Holds the rows the swap left behind in the old table, until they are attached to the new one. */
   reconcile: string
-  /** Final name of the old table with `--cutover-old keep`. */
   previous: string
 }
 
@@ -110,17 +76,15 @@ export interface PlannedCutover {
   request: CutoverRequest
   options: CutoverOptions
   names: CutoverNames
-  /** Columns copied and mirrored, with Nested columns listed as their flattened leaves. */
+  /** Nested columns are listed as their flattened leaves. */
   columns: string[]
   operations: MigrationOperation[]
-  /** With `--cutover-old keep`, the old definition as `<table>_previous`. */
   retained?: TableDefinition
 }
 
 const PLAIN_MERGE_TREE_ENGINES = new Set(['MergeTree', 'ReplicatedMergeTree', 'SharedMergeTree'])
 
-// Engines whose writers stream batches from a background thread, not from a
-// query in system.processes, so the insert barrier cannot see them.
+// These write from a background thread, not from a query in system.processes, so the insert barrier cannot see them.
 const STREAMING_ENGINES = new Set([
   'Kafka',
   'RabbitMQ',
@@ -145,7 +109,6 @@ export function cutoverNames(table: string, stamp: string): CutoverNames {
   }
 }
 
-/** Parses `db.table=col[,col...]` from `--cutover`. */
 export function parseCutoverRequest(value: string): CutoverRequest {
   const eq = value.indexOf('=')
   const target = (eq === -1 ? value : value.slice(0, eq)).trim()
@@ -170,7 +133,6 @@ export function formatCutoverMetadata(metadata: CutoverMetadata): string {
   return `${COMMENT_PREFIX}${JSON.stringify(metadata)}`
 }
 
-/** Reads the metadata a cutover stores as its snapshot table's comment, if it is one. */
 export function parseCutoverMetadata(comment: string): CutoverMetadata | undefined {
   if (!comment.startsWith(COMMENT_PREFIX)) return undefined
   try {
@@ -192,12 +154,6 @@ export function parseCutoverMetadata(comment: string): CutoverMetadata | undefin
   }
 }
 
-/**
- * Plans the cutover of `request` from `oldDef` to `newDef`. `definitions` is
- * the full new schema, read for writers of the table that the cutover cannot
- * cover. Throws `ChxValidationError` (`cutover_unsupported`) when the change
- * cannot be cut over safely.
- */
 export function planCutover(input: {
   oldDef: TableDefinition
   newDef: TableDefinition
@@ -208,7 +164,6 @@ export function planCutover(input: {
   const { request, options } = input
   const indexGranularity = options.indexGranularity ?? DEFAULT_INDEX_GRANULARITY
   assertSnapshotSettingKeys(input.oldDef)
-  // Canonical: a MergeTree table has its index_granularity filled in.
   const oldDef = canonicalTable(input.oldDef, indexGranularity)
   const newDef = canonicalTable(input.newDef, indexGranularity)
   const names = cutoverNames(request.table, options.stamp)
@@ -314,8 +269,7 @@ function buildOperations(input: {
       mode: 'barrier',
     },
   ]
-  // Replicated tables apply parts asynchronously on the other replicas: the
-  // copy and the verification read whichever replica cluster() picks.
+  // Other replicas apply parts asynchronously, and the copy and the verification read whichever one cluster() picks.
   const syncReplicas = (step: string): MigrationOperation[] =>
     sql.syncReplicas.map((statement, index): MigrationOperation => ({
       type: 'cutover_sync_replicas',
@@ -453,14 +407,8 @@ function createCutoverTableSQL({ as: _as, ...def }: TableDefinition): string {
 }
 
 /**
- * The snapshot is created AS the table, so it gets the table's definition as
- * the server stores it. ATTACH PARTITION compares the keys as they are
- * written, so before ClickHouse 26.7 a table created with only ORDER BY does
- * not attach to one that declares PRIMARY KEY (#524). A Replicated table
- * keeps the old definition unless its path in the schema has {uuid}: ClickHouse
- * expands {table} when it creates a table, also in a default_replica_path that
- * chkit cannot see, so a copy could register at the table's own path. The
- * first statement checks that the path the server stores has {uuid} too.
+ * Created AS the table because ATTACH PARTITION compares the keys as they are written.
+ * Not for a Replicated table without {uuid} in its path: ClickHouse expands {table} at creation, so a copy could register at the table's own path.
  */
 function createSnapshotSQL(input: {
   oldDef: TableDefinition
@@ -486,9 +434,7 @@ interface CutoverSql {
   insertBarrier: string
   attachSnapshot: string
   truncateSnapshot: string
-  /** Empty without a cluster. */
   syncReplicas: string[]
-  /** Empty without a cluster. */
   syncAfterExchange: string[]
   copy: string
   reconcile: string
@@ -509,20 +455,14 @@ function createCutoverSql(input: {
   table: string
   names: CutoverNames
   copiedLeaves: Array<{ name: string; type: string }>
-  /** Declared names of the copied columns. */
   copiedColumns: string[]
-  /** Every column the old definition declares. */
   oldColumns: ColumnDefinition[]
-  /** The engine name of the old definition. */
   oldEngine: string
-  /** The snapshot is rendered from the old definition, not created AS the table. */
   snapshotFromDefinition: boolean
   flattenNestedVersionReason: string | undefined
   key: string[]
   cluster?: string
-  /** Read-only settings the layout compares, besides engine and keys. */
   readonlySettings: string[]
-  /** The old table's settings as the migration expects them, index_granularity filled in. */
   oldSettings: TableDefinition['settings']
   indexGranularity: number
 }): CutoverSql {
@@ -535,22 +475,14 @@ function createCutoverSql(input: {
   const tableCount = (name: string) => `(SELECT count() FROM system.tables WHERE database = ${stringLiteral(database)} AND name = ${stringLiteral(name)})`
   const layout = (name: string) =>
     `(SELECT any(tuple(engine, sorting_key, primary_key, partition_key${readonlySettings.length > 0 ? `, ${readonlySettingsLayoutSQL(readonlySettings, indexGranularity)}` : ''})) FROM system.tables WHERE database = ${stringLiteral(database)} AND name = ${stringLiteral(name)})`
-  // The EXCHANGE guards tell the old table from the new one by layout, so the
-  // old table must store the read-only settings the migration expects, or
-  // the guard stops the cutover after the copy. Check before anything is
-  // created: the old table stores what it was created with, and a missing
-  // index_granularity is the server's default, which chkit only assumes
-  // (clickhouse.indexGranularity).
+  // The EXCHANGE guards tell the two tables apart by these settings, so a mismatch would stop the cutover only after the copy.
   const settingsMatch = readonlySettings.length > 0
     ? `(${tableCount(table)} = 0 OR (SELECT any(${readonlySettingsLayoutSQL(readonlySettings, indexGranularity)}) FROM system.tables WHERE database = ${stringLiteral(database)} AND name = ${stringLiteral(table)}) = ${readonlySettingsExpectedSQL(readonlySettings, oldSettings)}) AS settings`
     : undefined
   const expectedSettings = readonlySettings
     .map((setting) => (oldSettings?.[setting] === undefined ? `${setting} unset` : `${setting} = ${String(oldSettings[setting])}`))
     .join(', ')
-  // The snapshot holds every column the table stores, but the mirror and the
-  // copy move only the columns of the old definition: a column only the server
-  // has would not reach the new table, and a copied column it lacks stops the
-  // mirror. Stored Nested columns must use flattened leaves.
+  // A column only the server has would not reach the new table, and a copied column it lacks stops the mirror.
   const literals = (values: string[]) => `[${values.map(stringLiteral).join(', ')}]`
   const leaves = oldColumns.flatMap((column) =>
     columnLeaves(column).map((leaf) => ({ ...leaf, column: column.name, stored: isStored(column) }))
@@ -577,49 +509,28 @@ function createCutoverSql(input: {
   )
   const plainLeaves = stored.filter((leaf) => copiedColumns.includes(leaf.column) && !copiedNested.some((column) => column.name === leaf.column))
   const declaredColumns = `(${tableCount(table)} = 0 OR (SELECT hasAll(groupArray(name), ${literals(plainLeaves.map((leaf) => leaf.name))})${hasNested.join('')} ${storedColumns})) AS declared_columns`
-  // The mirror, the copy and the verify skip a column the schema declares
-  // ALIAS or EPHEMERAL. If the table stores that column, its values would not
-  // reach the new table, so the kinds must match too.
+  // The mirror, the copy and the verify skip ALIAS and EPHEMERAL columns, so one that the table stores would lose its values.
   const kindPairs = `[${[...leaves, ...nested].map((leaf) => `(${stringLiteral(leaf.name)}, ${leaf.stored ? 1 : 0})`).join(', ')}]`
   const columnKinds = `(SELECT countIf(${declaredColumn} AND NOT has(${kindPairs}, (name, toUInt8(default_kind NOT IN ('ALIAS', 'EPHEMERAL'))))) ${liveColumns}) AS column_kinds`
-  // The snapshot takes the column types the server stores, and the copy then
-  // converts each value to the new type. The verify hash does not see every
-  // change: cityHash64 is the same for UInt32 and UInt64. ClickHouse stores
-  // some types in another spelling (`Decimal64(2)` as `Decimal(18, 2)`), so the
-  // server gives the schema's type in its stored form too. It reads the type
-  // from a one-row format() table, without building a value of it:
-  // defaultValueOfTypeName fails for some types before ClickHouse 26.4, such
-  // as AggregateFunction(argMax, LowCardinality(String), DateTime). The row
-  // omits the column, which input_format_force_null_for_omitted_fields would
-  // refuse for a type that is not Nullable, and data_type_default_nullable
-  // would make the type Nullable. Both are set on the outer query: format()
-  // ignores them in its subquery on ClickHouse 24.9 to 26.1 (26.2 reads them).
-  // toTypeName prints a named Tuple over several lines, and system.columns
-  // on one: the line breaks go. A newline in an Enum label is escaped, so no
-  // label changes.
+  // The verify cannot catch a wrong type: cityHash64 is the same for UInt32 and UInt64. The server gives the schema's type in its stored spelling.
+  // format() does not build a value of the type: defaultValueOfTypeName fails for some types before ClickHouse 26.4.
+  // It ignores settings in its subquery on ClickHouse 24.9 to 26.1, so input_format_force_null_for_omitted_fields and data_type_default_nullable are set on the outer query.
+  // toTypeName prints a named Tuple over several lines, system.columns on one.
   const storedType = (type: string) =>
     `replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, ${stringLiteral(`c ${type}`)}, '{}')), ',\\n *', ', '), '\\n *', '')`
   const typePairs = `[${stored.map((leaf) => `(${stringLiteral(leaf.name)}, ${storedType(leaf.type)})`).join(', ')}]`
   const mistypedColumns = `(SELECT countIf(has(${literals(stored.map((leaf) => leaf.name))}, name) AND NOT has(${typePairs}, (name, type))) ${storedColumns}) AS mistyped_columns`
   const storedTable = (condition: string, alias: string, settings = '') =>
     `(${tableCount(table)} = 0 OR (SELECT any(${condition}) FROM system.tables WHERE database = ${stringLiteral(database)} AND name = ${stringLiteral(table)}${settings})) AS ${alias}`
-  // AS copies the table's engine, which can differ from the schema's. An
-  // engine such as SummingMergeTree or ReplacingMergeTree would merge rows of
-  // the snapshot away before the copy, and the EXCHANGE guard would pass, as
-  // both tables have it. engine_full names it: on ObsessionDB, engine is
-  // SharedMergeTree for every Shared engine, and every table is Shared.
+  // AS copies the table's engine: SummingMergeTree or ReplacingMergeTree would merge snapshot rows away before the copy, and the EXCHANGE guard would pass.
+  // On ObsessionDB, engine is SharedMergeTree for every Shared engine; engine_full names it.
   const storedEngine = storedTable(`extract(engine_full, ${stringLiteral(String.raw`^\w+`)}) IN (${stringLiteral(oldEngine)}, 'SharedMergeTree')`, 'stored_engine')
-  // AS copies the replication path the server stores, which can differ from
-  // the schema's. Without {uuid} the snapshot would register at the table's
-  // own path, and ClickHouse refuses that only after the mirror exists. The
-  // path is the engine's first argument: {uuid} in a key or setting does not count.
+  // Without {uuid} the snapshot would register at the table's own path, and ClickHouse refuses that only after the mirror exists.
   const uuidPath = snapshotFromDefinition
     ? undefined
     : storedTable(`NOT startsWith(engine, 'Replicated') OR position(extract(engine_full, ${stringLiteral(REPLICATED_PATH_SQL_REGEX)}), '{uuid}') > 0`, 'uuid_path')
-  // AS also copies the table's TTLs. A TTL merge on the snapshot could change
-  // rows before the copy, and the verify would compare the changed rows on
-  // both sides. The query is read with every identifier quoted, then without
-  // its strings, quoted names and comments: a column named TTL is not a TTL.
+  // AS copies the table's TTLs: a TTL merge could change snapshot rows before the copy, and the verify would not notice.
+  // Every identifier is read quoted and then removed, so a column named TTL is not taken for one.
   const storedTtl = snapshotFromDefinition
     ? undefined
     : storedTable(
@@ -627,15 +538,12 @@ function createCutoverSql(input: {
         'no_ttl',
         " SETTINGS show_create_query_identifier_quoting_rule = 'always'"
       )
-  // A snapshot rendered from the old definition always declares PRIMARY KEY.
-  // Before ClickHouse 26.7 parts attach only between tables that both declare
-  // it or both leave it out; 26.7 compares the key by value.
+  // Before ClickHouse 26.7 parts attach only between tables that both declare PRIMARY KEY or both leave it out.
   const serverVersion = "toUInt32OrZero(splitByChar('.', version())[1]) * 100 + toUInt32OrZero(splitByChar('.', version())[2])"
   const declaredKey = snapshotFromDefinition
     ? `(${tableCount(table)} = 0 OR (SELECT any(position(engine_full, ' PRIMARY KEY ') > 0) FROM system.tables WHERE database = ${stringLiteral(database)} AND name = ${stringLiteral(table)}) OR ${serverVersion} >= 2607) AS declared_key`
     : undefined
   const flattenNestedVersion = flattenNestedVersionReason ? `(${serverVersion} >= 2501) AS flatten_nested_version` : undefined
-  // Per replica: 1 when the condition holds. A guard throws unless every replica reports 1.
   const guard = (condition: string, message: string) =>
     `SELECT throwIf(countIf(ok = 0) > 0 OR count() = 0, ${stringLiteral(message)}) FROM ${everyReplica(`SELECT toUInt8(${condition}) AS ok`)}`
   const unswapped = `${tableCount(table)} = 1 AND ${tableCount(names.snapshot)} = 1 AND ${tableCount(names.shadow)} = 1 AND ${layout(table)} = ${layout(names.snapshot)} AND ${layout(names.shadow)} != ${layout(names.snapshot)}`
@@ -647,8 +555,7 @@ function createCutoverSql(input: {
   const pendingMutations = `(SELECT count() FROM system.mutations WHERE database = ${stringLiteral(database)} AND table = ${stringLiteral(table)} AND NOT is_done)`
 
   const settings = cluster ? '' : ' SETTINGS select_sequential_consistency = 1'
-  // Hash a tuple: cityHash64 returns NULL when one of its arguments is NULL,
-  // and sumIf skips NULLs, so a row with a NULL column would not be compared.
+  // Hash a tuple: cityHash64 returns NULL when one of its arguments is NULL, and sumIf skips NULLs.
   const rowHash = `cityHash64(tuple(${copiedLeaves.map(verifyHashElement).join(', ')}))`
   const verifyQuery = [
     'SELECT count() AS bad FROM (',
@@ -676,9 +583,7 @@ function createCutoverSql(input: {
         'SETTINGS insert_deduplicate = 0, select_sequential_consistency = 1;',
       ].join('\n')
 
-  // Keys of the old table that the new one lacks, held once or more than once
-  // by the old table. GROUP BY spills to disk on a large table; the IN set
-  // only holds the few rows left behind.
+  // GROUP BY spills to disk on a large table; the IN set only holds the few rows left behind.
   const missingKeys = (copies: '= 1' | '> 1') =>
     `SELECT ${keyList} FROM (SELECT ${keyList}, toUInt8(1) AS old FROM ${q(names.shadow)} UNION ALL SELECT ${keyList}, toUInt8(0) AS old FROM ${q(table)}) GROUP BY ${keyList} HAVING min(old) = 1 AND sum(old) ${copies}`
   const copyMissing = (into: string, copies: '= 1' | '> 1') =>
@@ -743,11 +648,10 @@ function createCutoverSql(input: {
             `  throwIf(min(settings) = 0, ${stringLiteral(`${target} does not store the read-only settings this migration expects (${expectedSettings}), so the cutover would stop at the EXCHANGE. Nothing was created or copied. A table that does not declare index_granularity stores the server's MergeTree default, which chkit takes as ${indexGranularity}: check it with SELECT value FROM system.merge_tree_settings WHERE name = 'index_granularity', set clickhouse.indexGranularity to it, run chkit drift, and generate the cutover again.`)})`,
           ]
         : []),
-      // Apply strict settings to the outer query so inherited settings cannot
-      // skip a replica, serve a cached pass, or return a partial result (#866).
+      // Strict settings go on the outer query, so inherited ones cannot skip a replica, serve a cached pass or return a partial result.
       `FROM ${everyReplica(
         [
-          // Both snapshot paths use ATTACH PARTITION ALL FROM, which needs ClickHouse 24.9.
+          // ATTACH PARTITION ALL FROM needs ClickHouse 24.9.
           `SELECT ${serverVersion} >= 2409 AS supported_version,`,
           `(SELECT count() FROM system.databases WHERE name = ${stringLiteral(database)} AND engine IN ('Atomic', 'Replicated')) AS atomic,`,
           `${tableCount(table)} AS present,`,
@@ -978,12 +882,6 @@ function assertCutoverSupported(input: {
   return columns
 }
 
-/**
- * The columns the mirror and the copy write: stored in the old table
- * (ordinary, DEFAULT or MATERIALIZED) and insertable in the new one (ordinary
- * or DEFAULT). A column in both with a different type is refused; change it in
- * a separate migration.
- */
 function copiedColumns(oldDef: TableDefinition, newDef: TableDefinition, problems: string[]): string[] {
   const newColumns = new Map(newDef.columns.map((column) => [column.name, column]))
   const columns: string[] = []
@@ -1002,13 +900,7 @@ function copiedColumns(oldDef: TableDefinition, newDef: TableDefinition, problem
   return columns
 }
 
-/**
- * Whether a column type is `Nullable(T)` or `LowCardinality(Nullable(T))`.
- * ClickHouse skips comments and Unicode whitespace, and reads type names quoted
- * in backticks, double quotes or `“…”`, so a type with a comment before
- * `Nullable` or `` `Nullable`(UInt64) `` is Nullable too (#699). Type names are
- * case-sensitive.
- */
+/** ClickHouse skips comments and Unicode whitespace in a type, and reads quoted type names. */
 function isNullableType(type: string): boolean {
   const tokens = typeTokens(type)
   const isOpen = (index: number) => tokens[index]?.kind === 'punctuation' && tokens[index]?.text === '('
@@ -1017,29 +909,19 @@ function isNullableType(type: string): boolean {
   return name === 'Nullable' && isOpen(next)
 }
 
-/** Types whose RowBinary depends on output settings and on how parts store their paths. */
+/** Their RowBinary depends on output settings and on how parts store their paths. */
 const SETTING_DEPENDENT_TYPES = new Set(['json', 'object', 'dynamic', 'variant'])
 
-/** Aggregate functions, with their combinators, whose state is a hash table. */
 const HASH_TABLE_STATE = /^(?:uniq(?!UpTo)|groupUniqArray|topK|approx_top|entropy|cramersV|theilsU|contingency|sparkbar|(?:quantiles?|median)(?:(?:Exact|Interpolated)Weighted|BFloat16|PrometheusHistogram))|Map|Distinct/
 
 /**
- * How the verify hashes a column. The tuple hash throws on NULL before
- * ClickHouse 25.3 and hashes AggregateFunction states differently per table
- * before 25.11, so those columns are hashed as RowBinary: a NULL has its own
- * flag byte and a state its serialized bytes. RowBinary has no type tags, so
- * the stored type goes beside it: a profile can create the shadow with another
- * type (data_type_default_nullable).
- *
- * A copy or a merge can write a hash-table state in another order, on every
- * version. Its bytes are hashed one by one and added up, which ignores the
- * order but cannot tell apart two states made of the same bytes. Every other
- * column is compared exactly.
+ * The tuple hash throws on NULL before ClickHouse 25.3 and hashes AggregateFunction states differently per table before 25.11, so those columns are hashed as RowBinary.
+ * RowBinary has no type tags, so the stored type goes beside it: a profile can create the shadow with another type (data_type_default_nullable).
+ * A copy or a merge can reorder a hash-table state, so its bytes are added up; this cannot tell apart two states made of the same bytes.
  */
 function verifyHashElement(leaf: { name: string; type: string }): string {
   const column = quoteColumn(leaf.name)
   const tokens = typeTokens(leaf.type)
-  // A name before another name is a Tuple field, not a type.
   const types = tokens.flatMap((_, index) => {
     const [name, next] = typeNameAt(tokens, index)
     const after = tokens[next]?.text
@@ -1076,17 +958,11 @@ function isInsertable(column: ColumnDefinition): boolean {
   return column.defaultKind === undefined || column.defaultKind === 'DEFAULT'
 }
 
-/** The first argument of a Replicated*MergeTree engine with explicit arguments. */
-/** The first argument of a stored Replicated*MergeTree engine: its replication path. */
 const REPLICATED_PATH_SQL_REGEX = String.raw`^Replicated\w*MergeTree\(\s*'((?:[^'\\]|\\.)*)'`
 
-/** A string, quoted name or comment in a query ClickHouse stores. */
 const SQL_QUOTED_REGEX = String.raw`'(?:[^'\\]|\\.)*'|\`(?:[^\`\\]|\\.)*\`|"(?:[^"\\]|\\.)*"|--[^\n]*|/\*[\s\S]*?\*/`
 
-/**
- * The columns ClickHouse stores for a declared column, with their types. With
- * the default flatten_nested = 1, `n Nested(x T)` is stored as `n.x Array(T)`.
- */
+/** With the default flatten_nested = 1, `n Nested(x T)` is stored as `n.x Array(T)`. */
 function columnLeaves(column: ColumnDefinition): Array<{ name: string; type: string }> {
   const fields = nestedFields(column)
   if (fields === undefined) return [{ name: column.name, type: renderColumnType(column) }]
@@ -1103,8 +979,6 @@ function isNestedType(type: string): boolean {
   return nestedOpen(typeTokens(type)) !== undefined
 }
 
-// Settings keys are rendered verbatim. Read a single name as ClickHouse does,
-// including quoted escapes and ignoring surrounding whitespace and comments.
 function setsFlattenNested(def: TableDefinition): boolean {
   return Object.keys(def.settings ?? {}).some((key) => {
     const tokens = typeTokens(key)
@@ -1127,7 +1001,6 @@ function flattenNestedVersionReasonFor(oldDef: TableDefinition, newDef: TableDef
   return undefined
 }
 
-/** The fields of a `Nested(...)` column, or undefined for another type or a field chkit cannot read. */
 export function nestedFields(column: ColumnDefinition): Array<{ name: string; type: string }> | undefined {
   const tokens = typeTokens(column.type)
   const open = nestedOpen(tokens)
@@ -1151,10 +1024,6 @@ function replicatedPath(engine: string): string | undefined {
   return match?.[1]
 }
 
-/**
- * The streaming table a materialized view's query reads, directly or through
- * tables that other materialized views fill from one (Kafka -> Null -> view).
- */
 function streamingSource(
   query: string,
   definitions: SchemaDefinition[],
@@ -1178,7 +1047,6 @@ function streamingSource(
   return undefined
 }
 
-/** Whether a view's query reads `table`, qualified or (in its own database) bare. */
 export function readsTable(query: string, table: { database: string; name: string }, defaultDatabase: string): boolean {
   const def = table
   const qualified = new RegExp(`\\b${escapeRegex(def.database)}\\s*\\.\\s*\`?${escapeRegex(def.name)}\\b`)
@@ -1186,12 +1054,10 @@ export function readsTable(query: string, table: { database: string; name: strin
   return qualified.test(query) || (bare?.test(query) ?? false)
 }
 
-/** A `Buffer(database, table, ...)` engine that flushes into the cutover table. */
 function isBufferInto(engine: string, request: CutoverRequest): boolean {
   if (engineName(engine) !== 'Buffer') return false
   // Split instead of matching with a regex: the arguments are user input.
   const args = engine.slice(engine.indexOf('(') + 1).split(',')
-  // database, table, then the flush settings
   if (args.length < 3) return false
   return unquoteArgument(args[0] ?? '') === request.database && unquoteArgument(args[1] ?? '') === request.table
 }

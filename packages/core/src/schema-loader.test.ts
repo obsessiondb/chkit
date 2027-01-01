@@ -24,13 +24,11 @@ const users = table({
 export default schema(users)
 `
 
-/** The schema with one line wrapped in conflict markers, as an unresolved merge leaves it. */
 const CONFLICTED_SCHEMA = SCHEMA.replace(
   "  columns: [{ name: 'id', type: 'UInt64' }],\n",
   "<<<<<<< HEAD\n  columns: [{ name: 'id', type: 'UInt64' }],\n=======\n  columns: [{ name: 'id', type: 'UInt64' }, { name: 'email', type: 'String' }],\n>>>>>>> feature\n",
 )
 
-/** A module that schema files import, with an unresolved merge conflict. */
 const CONFLICTED_SHARED =
   "export const engine = 'MergeTree()'\n<<<<<<< HEAD\nexport const db = 'app'\n=======\nexport const db = 'analytics'\n>>>>>>> feature\n"
 
@@ -51,7 +49,6 @@ describe('loadSchemaDefinitions', () => {
 
       const message = await loadError(dir, '*.ts')
 
-      // The parser's own error first, then the hint.
       expect(message).toStartWith(`Failed to load schema file ${file}: `)
       expect(message).toContain(`(${file}:`)
       expect(message).toEndWith(
@@ -74,7 +71,6 @@ describe('loadSchemaDefinitions', () => {
     })
   })
 
-  // Under Node the loader imports through jiti, whose parse error names the failing file only in its message.
   test('names the imported module that holds the conflict markers under Node', async () => {
     const files = { 'my schema/app.ts': "export { db, engine } from './shared.ts'\n", 'my schema/shared.ts': CONFLICTED_SHARED }
     await withSchemaDir(files, async (dir) => {
@@ -110,7 +106,6 @@ describe('loadSchemaDefinitions', () => {
     await withSchemaDir({ 'app.ts': CONFLICTED_SCHEMA }, async (dir) => {
       const first = await loadError(dir, '*.ts')
 
-      // Bun never settles a second import() of a file that failed to parse.
       expect(await loadError(dir, '*.ts')).toBe(first)
     })
   })
@@ -122,7 +117,6 @@ describe('loadSchemaDefinitions', () => {
       await symlink(real, link)
       const first = await loadError(real, '*.ts')
 
-      // Bun knows the module by its real path, so importing it again through the link never settles.
       const second = await loadError(link, '*.ts')
 
       expect(second).toStartWith(`Failed to load schema file ${join(link, 'app.ts')}: `)
@@ -139,17 +133,12 @@ describe('loadSchemaDefinitions', () => {
       const first = await loadError(dir, '*.ts')
 
       expect(first).toStartWith(`Failed to load schema file ${join(dir, 'app.ts')}: `)
-      // Bun resolves a second import() of such a module to the half-evaluated module.
       expect(await loadError(dir, '*.ts')).toBe(first)
     })
   })
 })
 
-/**
- * Write `files` (names relative to a new temporary directory) and run `run` on that directory.
- * The directory is under the real temp directory: parse errors name a file by its real path,
- * and on macOS tmpdir() is behind the /var symlink.
- */
+/** Parse errors name a file by its real path, and on macOS tmpdir() is behind the /var symlink. */
 async function withSchemaDir(files: Record<string, string>, run: (dir: string) => Promise<void>): Promise<void> {
   const dir = await mkdtemp(join(await realpath(tmpdir()), 'chkit-schema-loader-'))
   try {
@@ -163,7 +152,6 @@ async function withSchemaDir(files: Record<string, string>, run: (dir: string) =
   }
 }
 
-/** The message `loadSchemaDefinitions` rejects with, or `resolved` when it loads. */
 async function loadError(cwd: string, glob: string): Promise<string> {
   return loadSchemaDefinitions(glob, { cwd }).then(
     () => 'resolved',
@@ -171,10 +159,6 @@ async function loadError(cwd: string, glob: string): Promise<string> {
   )
 }
 
-/**
- * `loadError` in a Node process. jiti loads the loader's source there, and the loader
- * imports the schema files through its own jiti, as the published CLI does under Node.
- */
 function loadErrorUnderNode(cwd: string, glob: string): string {
   const script = [
     "import { createJiti } from 'jiti'",

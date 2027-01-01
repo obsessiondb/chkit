@@ -2,8 +2,6 @@ import { describe, expect, test } from 'bun:test'
 
 import { planDiff, table } from './index'
 
-// #789: ordering the MODIFY COLUMNs of a deep chain of defaults took time
-// quadratic in its length: 20 s and more here. Now it takes a second or two.
 const depth = 8000
 const timeout = 10_000
 
@@ -32,8 +30,6 @@ describe('deep chains of defaults', () => {
   test(
     'a chain whose last column stops reading the first is ordered in linear time',
     () => {
-      // c0 starts to read c1, and c1 leads to the last column, which stops
-      // reading c0: that MODIFY must run first, or c0's closes a cycle.
       const last = `c${depth - 1}`
       const before = chainTable((index) => (index === 0 ? 'id + 0' : index === depth - 1 ? 'id + c0' : `${next(index)} + 0`))
       const after = chainTable((index) => (index === 0 ? 'c1 + 1' : `${next(index)} + 1`))
@@ -46,8 +42,6 @@ describe('deep chains of defaults', () => {
   )
 
   test('a chain whose every column stops reading a column further down is ordered', () => {
-    // Each column stops reading the one after next; only the last column's
-    // MODIFY, which stops reading c0, must run before c0's.
     const length = 1000
     const before = chainTable(
       (index) =>

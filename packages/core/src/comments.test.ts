@@ -5,9 +5,8 @@ import { planDiff } from './planner.js'
 import { toCreateSQL } from './sql.js'
 import type { ColumnDefinition, SchemaDefinition } from './model.js'
 
-// #464: chkit-py's tests/test_comments.py asserts the same SQL for the same input.
+// chkit-py's tests/test_comments.py asserts the same SQL for the same input.
 
-// Each value, and the string literal ClickHouse must receive to store it as is.
 const EDGE_COMMENTS: Array<[string, string]> = [
   [`it's "q"`, `'it''s "q"'`],
   ['a\\b C:\\new\\t', "'a\\\\b C:\\\\new\\\\t'"],
@@ -173,8 +172,6 @@ describe('@chkit/core comments (#464)', () => {
           { nullable: false, defaultKind: 'DEFAULT', default: 7, comment: 'new', type: 'UInt64', name: 'id' }
         )
       ).toEqual(commentOnly)
-      // A field the DSL does not type (e.g. from a JavaScript schema file) is
-      // compared too, so its key order must not matter either.
       expect(
         plan(
           { name: 'id', type: 'UInt64', comment: 'old', a: 1, b: 2 } as ColumnDefinition,

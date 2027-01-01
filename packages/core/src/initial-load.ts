@@ -19,8 +19,7 @@ export function isInitialLoadStatement(statement: string): boolean {
   return initialLoadTokens(statement) !== undefined
 }
 
-// A failed CREATE AS SELECT can leave a partial table on 26.3. IF NOT EXISTS
-// would silently skip the load. Row policies can hide it from system.tables.
+// A failed CREATE AS SELECT can leave a partial table on 26.3, and IF NOT EXISTS would then silently skip the load. Row policies can hide it from system.tables.
 export async function assertInitialLoadTargetAbsent(
   statement: string,
   query: (sql: string) => Promise<Array<{ result: number }>>,

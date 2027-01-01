@@ -12,7 +12,6 @@ import type {
 const GENERAL_KINDS = new Set<string>(['NONE', 'LZ4', 'LZ4HC', 'ZSTD', 'Default'])
 const PREPROCESSOR_KINDS = new Set<string>(['Delta', 'DoubleDelta', 'Gorilla', 'GCD', 'T64', 'FPC', 'ALP'])
 
-/** The fields each codec kind takes, in the order they are reported. */
 const CODEC_FIELDS: Record<string, readonly string[]> = {
   NONE: [],
   LZ4: [],
@@ -29,7 +28,6 @@ const CODEC_FIELDS: Record<string, readonly string[]> = {
   raw: ['expression'],
 }
 
-/** The codec kinds, as listed in validation messages. */
 const CODEC_KINDS: readonly string[] = Object.keys(CODEC_FIELDS)
 
 function toArray(spec: ColumnCodecSpec): ColumnCodec[] {
@@ -66,7 +64,6 @@ function renderStep(step: ColumnCodec): string {
     case 'Delta':
     case 'DoubleDelta':
     case 'Gorilla':
-      // Delta/Gorilla without a size use the column's value width.
       return step.size !== undefined ? `${step.kind}(${step.size})` : step.kind
     case 'FPC':
       if (step.floatSize !== undefined) return `FPC(${step.level ?? 12}, ${step.floatSize})`
@@ -151,7 +148,6 @@ function parseAtom(raw: string): ColumnCodec | undefined {
   }
 }
 
-/** Removes whitespace except inside quoted strings: `T64('b it')` is not `T64('bit')`. */
 function stripWhitespaceOutsideQuotes(text: string): string {
   let out = ''
   let quoted = false
@@ -163,12 +159,6 @@ function stripWhitespaceOutsideQuotes(text: string): string {
   return out
 }
 
-/**
- * Parses a ClickHouse-returned codec expression (e.g. `CODEC(Delta(4), ZSTD(1))`).
- * Returns undefined for empty/missing input. Unknown or unparsable tokens fall
- * back to a single `raw` atom holding the whole chain, so ClickHouse-returned
- * codecs we haven't typed still round-trip cleanly.
- */
 export function parseCodec(raw: string | undefined | null): ColumnCodec[] | undefined {
   if (!raw) return undefined
   const trimmed = raw.trim()
@@ -189,10 +179,8 @@ export function parseCodec(raw: string | undefined | null): ColumnCodec[] | unde
   return parsed
 }
 
-/** One atom of a raw codec: the typed codec it parses as, or its text without whitespace outside quotes. */
 export type RawCodecAtom = { codec: ColumnCodec; text: string } | { codec: undefined; text: string }
 
-/** Splits a raw codec expression into its atoms (`Delta, Default` is two). */
 export function parseRawCodecAtoms(expression: string): RawCodecAtom[] {
   return splitTopLevelComma(expression)
     .map(stripWhitespaceOutsideQuotes)
@@ -201,7 +189,6 @@ export function parseRawCodecAtoms(expression: string): RawCodecAtom[] {
 }
 
 function canonicalizeStep(step: ColumnCodec): ColumnCodec {
-  // A malformed atom stays as written, so validation reports it.
   if (codecAtomProblem(step)) return step
   switch (step.kind) {
     case 'ZSTD':
@@ -227,32 +214,11 @@ function canonicalizeStep(step: ColumnCodec): ColumnCodec {
   }
 }
 
-/**
- * Normalizes a codec spec to array form with ClickHouse's default levels
- * filled in, so that `{kind:'ZSTD'}` and `{kind:'ZSTD', level:1}` compare
- * equal. A `Delta`/`Gorilla` without a size stays bare: its width depends on
- * the column type. Does not reorder chain steps.
- */
 export function canonicalizeCodec(spec: ColumnCodecSpec): ColumnCodec[] {
   return toArray(spec).map(canonicalizeStep)
 }
 
-/**
- * The codec in the form `system.columns.compression_codec` reports it, so a
- * schema codec and the live one compare equal however either is spelled (#383).
- * The planner and drift compare codecs this way; pull preserves representable arguments (#465).
- *
- * ClickHouse stores a bare `ZSTD` as `ZSTD(1)` and a bare `LZ4HC` as
- * `LZ4HC(0)`, which like any level below 1 means the default 9. It fills in
- * the column's value width for a bare `Delta` or `Gorilla` (`Delta(8)` on
- * UInt64, still bare on a mixed-width Tuple). A bare Delta, Gorilla or
- * DoubleDelta on mixed widths, or T64 on different leaf type IDs (Bool uses
- * UInt8), makes storage verbatim. Such chains retain FPC's float size and
- * DoubleDelta's size; otherwise those sizes are dropped.
- * `T64('byte')` compares as bare T64. Atoms of a raw codec that parse
- * get the same treatment; the others compare without whitespace. No codec is
- * the empty string.
- */
+/** ClickHouse stores a bare `ZSTD` as `ZSTD(1)`, a bare `LZ4HC` as `LZ4HC(0)` (level 9), and a bare `Delta` or `Gorilla` with the value width. */
 export function codecFingerprint(spec: ColumnCodecSpec | undefined, columnType?: string): string {
   if (spec === undefined) return ''
   const width = columnType === undefined ? undefined : codecValueWidth(columnType)
@@ -262,8 +228,7 @@ export function codecFingerprint(spec: ColumnCodecSpec | undefined, columnType?:
       : [{ codec: step, text: '' }]
   )
   const values = columnType === undefined ? undefined : codecValueTypes(columnType)
-  // Delta/Gorilla/DoubleDelta depend on the leaf width. T64 also depends
-  // on its type ID (UInt32 and Int32 produce different codec descriptions).
+  // On mixed leaf widths (Delta, Gorilla, DoubleDelta) or type IDs (T64), ClickHouse stores the chain as written.
   const mixedWidths = values?.every((value) => value.width !== undefined) &&
     new Set(values.map((value) => value.width)).size > 1
   const mixedTypes = values !== undefined && new Set(values.map((value) => value.family === 'bool' ? 'UInt8' : value.type.match(/^\w+/)?.[0])).size > 1
@@ -301,26 +266,15 @@ function stepFingerprint(step: ColumnCodec, width: number | undefined, verbatim:
   }
 }
 
-/**
- * Whether two codecs are stored the same way. Pass the column type so a bare
- * `Delta` or `Gorilla` equals the width ClickHouse fills in.
- */
 export function codecsEqual(a?: ColumnCodecSpec, b?: ColumnCodecSpec, columnType?: string): boolean {
   return codecFingerprint(a, columnType) === codecFingerprint(b, columnType)
 }
 
-/** What is wrong with one codec atom of a schema, before chain and type rules. */
 export interface CodecAtomProblem {
   code: 'codec_unknown' | 'codec_parameter_invalid'
-  /** Completes `Table db.t column "c" `. */
   message: string
 }
 
-/**
- * Checks the shape of one codec atom as a schema wrote it: a known kind, only
- * that kind's fields, and parameters ClickHouse accepts. chkit-py runs the same
- * checks, with the same messages, on atoms its models reject (#465).
- */
 export function codecAtomProblem(step: unknown): CodecAtomProblem | undefined {
   const kind = isRecord(step) ? step.kind : undefined
   if (!isRecord(step) || typeof kind !== 'string') {
@@ -376,7 +330,6 @@ function codecParameterProblem(kind: string, step: Record<string, unknown>): str
   }
 }
 
-/** ClickHouse reads compression levels as signed 32-bit integers. */
 function int32(value: number): number {
   return Number.isInteger(value) ? Number(BigInt.asIntN(32, BigInt(value))) : value
 }

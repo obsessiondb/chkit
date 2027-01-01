@@ -68,9 +68,7 @@ function messages(run: () => unknown): string[] {
   throw new Error('expected a ChxValidationError')
 }
 
-// chkit-py's test_cutover.py checks the same operations (a hash of each one's SQL), so the live scenarios in
-// packages/cli/src/test/cutover*.e2e.test.ts cover its SQL too.
-// After an intended change of the SQL, copy the received operations into the fixture.
+// chkit-py's test_cutover.py checks the same operations. After an intended change of the SQL, copy the received operations into the fixture.
 test.each(plans)('plans the shared cutover of $name', ({ columns, change, copy, oldTable, operations }) => {
   const oldDef = events({ columns: columns as TableDefinition['columns'] })
   const newDef = { ...oldDef, ...(change as Partial<TableDefinition>) }
@@ -88,7 +86,6 @@ describe('parseCutoverRequest', () => {
   })
 
   test('trims JavaScript whitespace', () => {
-    // chkit-py's test_name_trim.py asserts the same (#580).
     expect(parseCutoverRequest('\ufeffapp.events\ufeff=\ufeffid\x85, \x1cuser_id')).toEqual({
       database: 'app',
       table: 'events',
@@ -174,7 +171,6 @@ describe('planCutover', () => {
   })
 
   test('creates the shadow with the new layout and the snapshot AS the table, as the server stores it (#524)', () => {
-    // chkit-py's test_cutover.py asserts the same.
     const { operations } = plan()
     const [, shadow, , , snapshot] = operations
     expect(operations.map((op) => op.sql).join('\n')).not.toContain('flatten_nested')
@@ -186,7 +182,6 @@ describe('planCutover', () => {
   })
 
   test('creates a Replicated snapshot AS the table only when the replication path has {uuid}', () => {
-    // ClickHouse expands {table} when it creates a table, so a copy could share its path.
     const snapshotOf = (engine: string) => {
       const cutover = plan({ oldDef: { ...OLD, engine }, newDef: { ...NEW, engine }, options: { cluster: 'c2' } })
       const ops = applyOnClusterToPlan({ operations: cutover.operations, riskSummary: { safe: 0, caution: 0, danger: 0 }, renameSuggestions: [] }, 'c2').operations
@@ -202,7 +197,6 @@ describe('planCutover', () => {
   })
 
   test('checks the table stores the columns of the old definition, no more and no fewer, before it creates anything', () => {
-    // chkit-py's test_cutover.py asserts the same.
     const nested = [...columns, { name: 'meta', type: 'String' }, { name: 'n', type: 'Nested\u0085(x UInt8)' }] as TableDefinition['columns']
     const start = plan({ oldDef: events({ columns: nested }), newDef: events({ columns: nested, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }) }).operations[0]?.sql ?? ''
     const stored = "FROM system.columns WHERE database = 'app' AND table = 'events' AND default_kind NOT IN ('ALIAS', 'EPHEMERAL')"
@@ -219,7 +213,6 @@ describe('planCutover', () => {
   })
 
   test('recognizes the Nested parent name only for an unflattened Nested type', () => {
-    // chkit-py's test_cutover.py asserts the same.
     const nested = [...columns, { name: 'n', type: 'Nested(x UInt64)' }]
     const start = plan({
       oldDef: events({ columns: nested }),
@@ -235,13 +228,8 @@ describe('planCutover', () => {
   })
 
   test('checks the table stores the column types of the old definition, before it creates anything', () => {
-    // The snapshot takes the types the server stores, and cityHash64 hides UInt32 vs UInt64.
-    // chkit-py's test_cutover.py asserts the same.
-    // ClickHouse stores Decimal64(2) as Decimal(18, 2), so the server renders the schema's types too.
     const typed = [...columns, { name: 'price', type: 'Decimal64(2)', nullable: true }, { name: 'n', type: 'Nested(x UInt8, `y z` Decimal64(2))' }] as TableDefinition['columns']
     const start = plan({ oldDef: events({ columns: typed }), newDef: events({ columns: typed, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }) }).operations[0]?.sql ?? ''
-    // The server reads each type from a one-row format() table: defaultValueOfTypeName
-    // fails for some types before ClickHouse 26.4.
     expect(start).toContain(
       "(SELECT countIf(has(['id', 'user_id', 'payload', 'price', 'n.x', 'n.y z'], name) AND NOT has([('id', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c UInt64', '{}')), ',\\n *', ', '), '\\n *', '')), ('user_id', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c UInt64', '{}')), ',\\n *', ', '), '\\n *', '')), ('payload', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c String', '{}')), ',\\n *', ', '), '\\n *', '')), ('price', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c Nullable(Decimal64(2))', '{}')), ',\\n *', ', '), '\\n *', '')), ('n.x', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c Array(UInt8)', '{}')), ',\\n *', ', '), '\\n *', '')), ('n.y z', replaceRegexpAll(replaceRegexpAll((SELECT toTypeName(c) FROM format(JSONEachRow, 'c Array(Decimal64(2))', '{}')), ',\\n *', ', '), '\\n *', ''))], (name, type))) FROM system.columns WHERE database = 'app' AND table = 'events' AND default_kind NOT IN ('ALIAS', 'EPHEMERAL')) AS mistyped_columns"
     )
@@ -250,7 +238,6 @@ describe('planCutover', () => {
   })
 
   test.each([['locally', undefined], ['on cluster c2', 'c2']])('sets the cutover type-check settings once on the outer query %s', (_label, cluster) => {
-    // chkit-py's test_cutover.py asserts the same.
     const engine = cluster ? 'ReplicatedMergeTree' : 'MergeTree'
     const start = plan({
       oldDef: events({ engine }),
@@ -513,11 +500,8 @@ describe('planCutover', () => {
   })
 
   test('checks on every replica that the table stores {uuid} in its replication path when the snapshot is created AS it', () => {
-    // AS copies the path the server stores, not the schema's.
-    // chkit-py's test_cutover.py asserts the same.
     const engine = "ReplicatedMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}')"
     const start = plan({ oldDef: { ...OLD, engine }, newDef: { ...NEW, engine }, options: { cluster: 'c2' } }).operations[0]?.sql ?? ''
-    // Only the engine's first argument is the path: {uuid} in a key or a setting does not count.
     expect(start).toContain(
       "((SELECT count() FROM system.tables WHERE database = 'app' AND name = 'events') = 0 OR (SELECT any(NOT startsWith(engine, 'Replicated') OR position(extract(engine_full, '^Replicated\\\\w*MergeTree\\\\(\\\\s*\\'((?:[^\\'\\\\\\\\]|\\\\\\\\.)*)\\''), '{uuid}') > 0) FROM system.tables WHERE database = 'app' AND name = 'events')) AS uuid_path"
     )
@@ -525,8 +509,6 @@ describe('planCutover', () => {
     expect(start).toContain("FROM clusterAllReplicas('c2', view(")
   })
 
-  // Statement 1's last SETTINGS clause, after `closing`: other settings may share it (#869).
-  // A repeated setting keeps its last value, as ClickHouse does.
   const settingsMap = (clause: string) => Object.fromEntries(clause.split(', ').map((setting) => setting.split(' = ')))
   const outerSettings = (sql: string | undefined, closing: string) => {
     const clause = `${closing} SETTINGS `
@@ -545,8 +527,6 @@ describe('planCutover', () => {
   })
 
   test('checks the table stores the columns the schema stores, and computes the ALIAS and EPHEMERAL ones', () => {
-    // The mirror, the copy and the verify skip an ALIAS column, so a stored one would lose its values.
-    // chkit-py's test_cutover.py asserts the same.
     const kinds = [...columns, { name: 'label', type: 'String', defaultKind: 'ALIAS', default: { expression: 'payload' } }] as TableDefinition['columns']
     const start = plan({ oldDef: events({ columns: kinds }), newDef: events({ columns: kinds, primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] }) }).operations[0]?.sql ?? ''
     expect(start).toContain(
@@ -556,10 +536,8 @@ describe('planCutover', () => {
   })
 
   test('checks on every replica that the table has no TTL when the snapshot is created AS it', () => {
-    // AS keeps the table's TTLs. chkit-py's test_cutover.py asserts the same.
     const start = plan().operations[0]?.sql ?? ''
     expect(start).toContain("(SELECT any(NOT match(replaceRegexpAll(create_table_query, ")
-    // Every identifier is quoted, so a column named TTL is not taken for one.
     expect(start).toContain(
       ", '\\\\bTTL\\\\b')) FROM system.tables WHERE database = 'app' AND name = 'events' SETTINGS show_create_query_identifier_quoting_rule = 'always')) AS no_ttl"
     )
@@ -583,9 +561,6 @@ describe('planCutover', () => {
   })
 
   test('checks on every replica that the table stores the engine of the old definition, before it creates anything', () => {
-    // AS copies the table's engine: a SummingMergeTree snapshot would merge rows away before the copy.
-    // On ObsessionDB, engine is SharedMergeTree for every Shared engine; engine_full names it.
-    // chkit-py's test_cutover.py asserts the same.
     for (const [engine, name] of [
       ['MergeTree', 'MergeTree'],
       ["ReplicatedMergeTree('/clickhouse/tables/{uuid}/{shard}', '{replica}')", 'ReplicatedMergeTree'],
@@ -599,7 +574,6 @@ describe('planCutover', () => {
   })
 
   test('checks a table whose snapshot comes from the old definition declares PRIMARY KEY, before ClickHouse 26.7', () => {
-    // chkit-py's test_cutover.py asserts the same.
     const engine = 'ReplicatedMergeTree'
     const start = plan({ oldDef: { ...OLD, engine }, newDef: { ...NEW, engine }, options: { cluster: 'c2' } }).operations[0]?.sql ?? ''
     expect(start).toContain(
@@ -660,7 +634,6 @@ describe('planCutover', () => {
   })
 
   test('hashes Nullable columns and aggregate states as RowBinary, ignoring the byte order of hash-table states', () => {
-    // #868: the tuple hash fails for NULLs on ClickHouse 24.9-25.2 and for aggregate states on 24.9-25.10.
     const mixed = [
       { name: 'id', type: 'UInt64' },
       { name: 'price', type: 'Decimal64(2)', nullable: true },
@@ -711,7 +684,6 @@ describe('planCutover', () => {
   })
 
   test('cuts over a key on a column named `a,b` to a key on columns a and b, as the planner reads it', () => {
-    // chkit-py's test_cutover.py asserts the same.
     const named = [{ name: 'a,b', type: 'UInt64' }, { name: 'a', type: 'UInt64' }, { name: 'b', type: 'UInt64' }] as TableDefinition['columns']
     const oldDef = events({ columns: named, primaryKey: ['a,b'], orderBy: ['a,b'] })
     const newDef = events({ columns: named, primaryKey: ['a', 'b'], orderBy: ['a', 'b'] })
@@ -734,7 +706,6 @@ describe('planCutover', () => {
     expect(start?.sql).toContain("throwIf(min(settings) = 0, 'app.events does not store the read-only settings this migration expects (index_granularity = 8192)")
     expect(start?.sql).toContain('Nothing was created or copied.')
 
-    // A setting only the new table declares is expected absent from the old one.
     const minmax = plan({ newDef: events({ settings: { add_minmax_index_for_numeric_columns: true } }) }).operations[0]?.sql ?? ''
     expect(minmax).toContain("= tuple(multiIf(lower('') = 'true', '1', lower('') = 'false', '0', ifNull(toString(toFloat64OrNull('')), '')), multiIf(lower('8192') = 'true', '1', lower('8192') = 'false', '0', ifNull(toString(toFloat64OrNull('8192')), '8192')))) AS settings")
     expect(minmax).toContain('(add_minmax_index_for_numeric_columns unset, index_granularity = 8192)')
@@ -759,15 +730,11 @@ describe('planCutover', () => {
     expect(exchange?.beforeRetry).not.toContain('\n')
   })
 
-  // An INSERT that resolved the table before the swap and the mirror's target
-  // after it wrote its rows to the old table only: they are attached to the
-  // new table, which does not run its materialized views again.
   test('reconciles rows the swap left in the old table through a staging table', () => {
     const ops = plan().operations
     const sqlOf = (type: string) => ops.find((op) => op.type === type)
     const missing = (copies: string) =>
       `WHERE (\`id\`) IN (SELECT \`id\` FROM (SELECT \`id\`, toUInt8(1) AS old FROM app.events__cutover_20261024120000 UNION ALL SELECT \`id\`, toUInt8(0) AS old FROM app.events) GROUP BY \`id\` HAVING min(old) = 1 AND sum(old) ${copies})`
-    // Rows the old table holds once never ran the views: INSERT them.
     expect(ops.find((op) => op.key === 'table:app.events:cutover:reconcile_unmirrored')?.sql).toBe(
       [
         'INSERT INTO app.events (`id`, `user_id`, `payload`)',
@@ -777,7 +744,6 @@ describe('planCutover', () => {
         'SETTINGS insert_deduplicate = 0, select_sequential_consistency = 1;',
       ].join('\n')
     )
-    // Rows it holds twice did: attach them through the staging table.
     const staged = ops.find((op) => op.key === 'table:app.events:cutover:reconcile')
     expect(staged?.sql).toBe(
       [
@@ -894,13 +860,11 @@ describe('planCutover refuses changes it cannot cut over safely', () => {
       'Nullable(UInt64)',
       'LowCardinality(Nullable(String))',
       ' LowCardinality ( Nullable (String))',
-      // ClickHouse skips comments and reads quoted type names (#699).
       'LowCardinality(/* c */ Nullable(String))',
       '`LowCardinality`(Nullable(String))',
       '`Nullable`(UInt64)',
       '"Nullable" /* c */ (UInt64)',
       '-- c\nLowCardinality(`Nullable`(String))',
-      // ClickHouse reads Unicode whitespace and “…” quotes too.
       'Nullable\u00a0(UInt64)',
       'LowCardinality(\u3000Nullable(String))',
       '\u201cNullable\u201d(UInt64)',
@@ -940,7 +904,6 @@ describe('planCutover refuses changes it cannot cut over safely', () => {
   })
 
   test('keys that differ only in spelling, as the planner compares them', () => {
-    // chkit-py's test_cutover.py asserts the same.
     const oldDef = events({ engine: "ReplicatedMergeTree('/t/{uuid}', '{replica}')", primaryKey: ['user_id', 'id'], orderBy: ['user_id', 'id'] })
     const newDef = events({ engine: "ReplicatedMergeTree('/t2/{uuid}', '{replica}')", primaryKey: ['`user_id`,  id'], orderBy: ['"user_id"', 'id'] })
     expect(messages(() => plan({ oldDef, newDef, options: { cluster: 'c2' } }))).toEqual([expect.stringContaining('only the engine arguments change')])
@@ -1013,7 +976,6 @@ describe('planCutover refuses changes it cannot cut over safely', () => {
     expect(messages(() => plan({ newDef: { ...NEW, constraints: [check] } }))).toEqual([
       expect.stringContaining('CHECK constraint positive is new'),
     ])
-    // Unchanged CHECK constraints and ASSUME constraints are fine.
     expect(plan({ oldDef: { ...OLD, constraints: [check] }, newDef: { ...NEW, constraints: [check] } }).operations.length).toBeGreaterThan(0)
     expect(plan({ newDef: { ...NEW, constraints: [{ name: 'hint', assume: 'user_id > 0' }] } }).operations.length).toBeGreaterThan(0)
   })
@@ -1054,7 +1016,6 @@ describe('planCutover refuses changes it cannot cut over safely', () => {
     const buffer = (engine: string) => table({ database: 'app', name: 'events_buffer', engine, columns } as never)
     const refused = (engine: string) => messages(() => plan({ definitions: [NEW, buffer(engine)] })).length
     expect(refused("Buffer(`app`, \"events\", 16, 10, 100, 10000, 1000000, 10000000, 100000000)")).toBe(1)
-    // Arguments trim JavaScript whitespace; chkit-py's test_cutover.py asserts the same (#580).
     expect(refused('Buffer(\ufeffapp\ufeff, \ufeffevents, 16, 10, 100, 10000, 1000000, 10000000, 100000000)')).toBe(1)
     expect(() => plan({ definitions: [NEW, buffer('Buffer(app\x85, events, 16, 10, 100, 10000, 1000000, 10000000, 100000000)')] })).not.toThrow()
     expect(() => plan({ definitions: [NEW, buffer("Buffer('app', 'other', 16, 10, 100, 10000, 1000000, 10000000, 100000000)")] })).not.toThrow()
@@ -1089,7 +1050,6 @@ describe('planCutover refuses changes it cannot cut over safely', () => {
       expect.stringContaining('refreshable materialized view app.events_refresh writes into app.events'),
       expect.stringContaining('app.events_previous already exists in the schema'),
     ])
-    // The drop mode does not keep the old table under that name.
     expect(messages(() => plan({ definitions: [NEW, queue, consumer, previous], options: { oldTable: 'drop' } }))).toHaveLength(1)
   })
 })

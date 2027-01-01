@@ -5,21 +5,14 @@ import { splitTopLevelComma } from './key-clause.js'
 import type { TableDefinition } from './model-types.js'
 
 /**
- * The INSERT column list for `INSERT ... FORMAT JSONEachRow`, or `undefined`
- * for a table without EPHEMERAL columns. Without a list ClickHouse treats
- * EPHEMERAL keys as unknown fields and drops them, so the list names every
- * insertable column. Omitted keys still receive their defaults.
- *
- * A `Nested(...)` column is listed by its `name.field` subcolumns: with the
- * default `flatten_nested = 1` those are the table's real columns, and the
- * Nested name itself is rejected as an unknown column.
+ * Without a column list ClickHouse drops EPHEMERAL keys as unknown fields.
+ * With the default `flatten_nested = 1` it also rejects the name of a Nested column, so the `name.field` subcolumns are listed.
  */
 export function insertColumnList(table: TableDefinition): string[] | undefined {
   if (!table.columns.some((column) => column.defaultKind === 'EPHEMERAL')) return undefined
   return insertableColumnNames(table).map(renderIdentifier)
 }
 
-/** Unquoted names of the columns an INSERT accepts, as listed by {@link insertColumnList}. */
 export function insertableColumnNames(table: TableDefinition): string[] {
   return table.columns
     .filter((column) => column.defaultKind !== 'MATERIALIZED' && column.defaultKind !== 'ALIAS')
@@ -34,7 +27,6 @@ function nestedFieldNames(type: string): string[] | undefined {
   return fields === undefined ? undefined : splitTopLevelComma(fields).map(nestedFieldName)
 }
 
-/** The leading name of a `name Type` field, unquoting a backticked or double-quoted name. */
 function nestedFieldName(field: string): string {
   const quote = field.charAt(0)
   if (quote !== '`' && quote !== '"') return field.split(/\s/, 1)[0] ?? field

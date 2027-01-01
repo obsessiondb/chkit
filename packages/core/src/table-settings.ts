@@ -4,21 +4,10 @@ import type { SkipIndexDefinition } from './model.js'
 
 type SettingValue = string | number | boolean
 
-/**
- * ClickHouse writes `index_granularity` into the stored CREATE of every
- * MergeTree table that does not declare it (MergeTreeSettings::loadFromQuery),
- * and the setting can never change afterwards. chkit gives a MergeTree table
- * the same value, so a schema that leaves it out, a snapshot, and the table
- * pull reads back all agree (#466).
- */
+/** ClickHouse writes this into the stored CREATE of every MergeTree table that does not declare it, and it can never change afterwards. */
 export const DEFAULT_INDEX_GRANULARITY = 8192
 
-/**
- * MergeTree settings ClickHouse refuses to change or reset on an existing
- * table (READONLY_SETTING): ClickHouse 26.3 has the first seven, ObsessionDB
- * adds the last four. The planner runs offline, so it uses the union: a change
- * to any of them recreates the table.
- */
+/** ClickHouse refuses to change or reset these on an existing table (READONLY_SETTING). The last four are ObsessionDB's; the planner runs offline, so it uses the union. */
 export const READONLY_MERGE_TREE_SETTINGS: readonly string[] = [
   'add_minmax_index_for_numeric_columns',
   'add_minmax_index_for_string_columns',
@@ -33,21 +22,13 @@ export const READONLY_MERGE_TREE_SETTINGS: readonly string[] = [
   'share_nested_offsets',
 ]
 
-/** Prefix of the skip indexes the `add_minmax_index_for_*` settings create. */
 export const AUTO_MINMAX_INDEX_PREFIX = 'auto_minmax_index_'
 
-/** Past this exponent `canonicalDecimal` keeps the exponent. */
 const MAX_PLAIN_EXPONENT = 400
 
 const DECIMAL_RE = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i
 
-/**
- * A setting value in one form for comparison: ClickHouse stores `2.0` as `2.`
- * and `1e6` as `1000000.`, and pull reads every value back as the SQL text, so
- * `8192`, `"8192"` and `8192.` are the same value. A number compares exactly,
- * as decimal text: a float would make two UInt64 values above 2^53 equal.
- * `true`/`false` compare as the `1`/`0` ClickHouse reads them as, in any case.
- */
+/** ClickHouse stores `2.0` as `2.` and `1e6` as `1000000.`. Numbers compare as decimal text: a float would make two UInt64 values above 2^53 equal. */
 export function settingValueFingerprint(value: SettingValue): string {
   if (typeof value === 'boolean') return value ? '1' : '0'
   const text = String(value).trim()
@@ -60,14 +41,7 @@ export function settingValueFingerprint(value: SettingValue): string {
 const MIN_INT64 = -(2n ** 63n)
 const MAX_UINT64 = 2n ** 64n - 1n
 
-/**
- * A number as ClickHouse reads it: an integer literal within Int64/UInt64 is
- * exact, while a literal with a `.` or an exponent, or an integer outside that
- * range, is a Float64. So `9007199254740993.` is 9007199254740992 and differs
- * from the integer `9007199254740993`, and `2.`, `2.0` and `2` are the same
- * value. The text is the exact decimal of that value; chkit-py's twin gives
- * the same text.
- */
+/** ClickHouse reads a literal with a `.` or an exponent, or an integer outside Int64/UInt64, as a Float64. chkit-py gives the same text. */
 function numberFingerprint(text: string): string | undefined {
   const exact = canonicalDecimal(text)
   if (exact === undefined) return undefined
@@ -81,13 +55,7 @@ function numberFingerprint(text: string): string | undefined {
   return Number.isInteger(value) ? BigInt(value).toString() : canonicalDecimal(String(value))
 }
 
-/**
- * Number text as a canonical decimal: no exponent, no leading zeros, no
- * trailing fraction zeros or `.`, and `0` for any zero. `1e6`, `1000000.` and
- * `1000000` give `1000000`; `1e-7` gives `0.0000001`. A value too far from 1
- * keeps an exponent (`<digits>e<exponent>`) instead of thousands of zeros.
- * Undefined when the text is not a number. chkit-py's twin gives the same text.
- */
+/** A value too far from 1 keeps an exponent instead of thousands of zeros. */
 function canonicalDecimal(text: string): string | undefined {
   const match = DECIMAL_RE.exec(text)
   if (!match) return undefined
@@ -115,11 +83,7 @@ function isEnabled(value: SettingValue | undefined): boolean {
   return settingValueFingerprint(value) !== '0'
 }
 
-/**
- * With any `add_minmax_index_for_*` setting on, ClickHouse creates hidden
- * `auto_minmax_index_<column>` skip indexes and rejects a user index whose name
- * has that prefix, so such an index is always the server's own.
- */
+/** ClickHouse then rejects a user index with the `auto_minmax_index_` prefix, so such an index is always the server's own. */
 function hasAutoMinmaxIndexes(settings: Record<string, SettingValue> | undefined): boolean {
   return Object.entries(settings ?? {}).some(([key, value]) => key.startsWith('add_minmax_index_for_') && isEnabled(value))
 }
@@ -132,11 +96,6 @@ export function withoutAutoMinmaxIndexes(
   return indexes.filter((index) => !index.name.startsWith(AUTO_MINMAX_INDEX_PREFIX))
 }
 
-/**
- * A MergeTree table's settings with `index_granularity` filled in as ClickHouse
- * does: `indexGranularity` is the server's MergeTree default
- * (`clickhouse.indexGranularity`).
- */
 export function withDefaultIndexGranularity(
   engine: string,
   settings: Record<string, SettingValue> | undefined,
@@ -146,7 +105,6 @@ export function withDefaultIndexGranularity(
   return { ...settings, index_granularity: indexGranularity }
 }
 
-/** The read-only settings of a table, each in comparison form. */
 export function readonlySettingsFingerprint(settings: Record<string, SettingValue> | undefined): string {
   return READONLY_MERGE_TREE_SETTINGS.map((key) => {
     const value = settings?.[key]
@@ -156,19 +114,11 @@ export function readonlySettingsFingerprint(settings: Record<string, SettingValu
     .join(',')
 }
 
-/** The read-only settings either definition declares, in list order. */
 export function declaredReadonlySettings(...settings: Array<Record<string, SettingValue> | undefined>): string[] {
   return READONLY_MERGE_TREE_SETTINGS.filter((key) => settings.some((values) => values?.[key] !== undefined))
 }
 
-/**
- * SQL over `system.tables` giving the `keys` read-only settings of a table as
- * stored in `engine_full`, one element per setting ('' when absent; a missing
- * `index_granularity` reads as `indexGranularity`, the server default). The
- * cutover adds it to the layout that tells the old table from the new one, so
- * a change of only these settings can be cut over and an interrupted swap is
- * never replayed (#511).
- */
+/** Part of the layout that tells the cutover's old table from the new one, so an interrupted swap is never replayed. */
 export function readonlySettingsLayoutSQL(keys: readonly string[], indexGranularity: number): string {
   const elements = keys.map((key) => {
     const stored = `extract(engine_full, '(?:SETTINGS |, )${key} = ([^,]*)')`
@@ -177,11 +127,7 @@ export function readonlySettingsLayoutSQL(keys: readonly string[], indexGranular
   return `tuple(${elements.join(', ')})`
 }
 
-/**
- * The tuple `readonlySettingsLayoutSQL` gives for a table created with
- * `settings` (which must have `index_granularity` filled in): each value as
- * the CREATE renders it, through the same normalization in SQL.
- */
+/** `settings` must have `index_granularity` filled in. */
 export function readonlySettingsExpectedSQL(keys: readonly string[], settings: Record<string, SettingValue> | undefined): string {
   const elements = keys.map((key) => {
     const value = settings?.[key]
@@ -190,15 +136,7 @@ export function readonlySettingsExpectedSQL(keys: readonly string[], settings: R
   return `tuple(${elements.join(', ')})`
 }
 
-/**
- * A number compares by value, as `settingValueFingerprint` does: a table
- * created with `1e6` stores `1000000.`, the snapshot table chkit creates from
- * the same definition may store `1000000`, and they are the same layout.
- * Float64 is exact enough here: read-only settings hold small numbers and
- * flags, unlike the column defaults `settingValueFingerprint` also compares.
- * `true`/`false` read as `1`/`0`, as there: ClickHouse stores the word as
- * written, so a table created with `true` matches a snapshot that says `1`.
- */
+/** Float64 is exact enough here: read-only settings hold small numbers and flags. */
 function normalizedSettingSQL(value: string): string {
   return `multiIf(lower(${value}) = 'true', '1', lower(${value}) = 'false', '0', ifNull(toString(toFloat64OrNull(${value})), ${value}))`
 }

@@ -172,12 +172,10 @@ describe('parseFlags', () => {
 
     const result = parseFlags(['--out', 'file.ts', '--verbose', '--tags', 'a,b'], typedDefs)
 
-    // Runtime assertions
     expect(result['--out']).toBe('file.ts')
     expect(result['--verbose']).toBe(true)
     expect(result['--tags']).toEqual(['a', 'b'])
 
-    // Type-level assertions: these assignments would fail to compile if inference is broken
     const _out: string | undefined = result['--out']
     const _verbose: boolean | undefined = result['--verbose']
     const _tags: string[] | undefined = result['--tags']

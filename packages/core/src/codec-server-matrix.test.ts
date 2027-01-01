@@ -8,8 +8,7 @@ import { table } from './model.js'
 import type { ColumnCodecSpec } from './model-types.js'
 import { validateDefinitions } from './validate.js'
 
-// Identical, ordered exceptions in test_codec_server_matrix.py. Each pattern
-// describes a server limitation or an unmodelled type, never a codec mismatch.
+// chkit-py's test_codec_server_matrix.py has the same exceptions in the same order.
 const EXCEPTIONS = [
   { category: 'non-codec', field: 'error', pattern: 'Incompatible data types between aggregate function', reason: 'SimpleAggregateFunction return type differs from its storage type.' },
   { category: 'non-codec', field: 'error', pattern: 'similar types', reason: 'Variant alternatives require a server setting.' },
@@ -57,7 +56,6 @@ test('codec storage, pull, planner and validation match the server matrix in bot
           if (live) {
             const pulled = canonicalizeCodec(live)
             const expected = codecFingerprint(live, entry.storedType)
-            // Do not let both sides silently erase a significant stored size.
             for (const atom of live) {
               if (atom.kind === 'DoubleDelta' && atom.size !== undefined) {
                 check(expected.includes(`DoubleDelta(${atom.size})`), 'stored DoubleDelta size is significant')
@@ -83,8 +81,7 @@ test('codec storage, pull, planner and validation match the server matrix in bot
       }
     }
   }
-  // Hash every case's raw/typed verdict and exact issue code/message, including
-  // exceptions. Both ports pin the same digest so parity cannot silently drift.
+  // chkit-py pins the same digest.
   const digest = createHash('sha256').update(JSON.stringify(rows)).digest('hex')
   console.log('codec-server-matrix', JSON.stringify(counts), digest)
   expect(hits.every((hit) => hit > 0)).toBe(true)

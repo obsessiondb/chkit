@@ -3,7 +3,6 @@ import { describe, expect, test } from 'bun:test'
 import fixture from '../../../test/fixtures/mv-query-changes.json'
 import { dictionary, materializedView, planDiff, table, view, type SchemaDefinition } from './index.js'
 
-// #760: a new query changes the view in place unless that could fail or read another table.
 // test/fixtures/mv-query-changes.json is shared with chkit-py's tests/test_mv_query_changes.py.
 
 type View = string | { as: string; to?: string; comment?: string; refresh?: { every: string }; security?: 'DEFINER' }
@@ -60,7 +59,6 @@ describe('a materialized view whose query changes', () => {
     }
   )
 
-  // chkit-py has no createMode for views.
   test.each([
     ['only the old query', true, ['alter_materialized_view_modify_query', 'create_view']],
     ['the new query', false, ['drop_materialized_view', 'create_view', 'create_materialized_view']],

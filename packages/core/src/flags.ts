@@ -4,7 +4,7 @@ export interface FlagDef {
   description: string
   placeholder?: string
   negation?: boolean
-  /** Short form such as `-t`, parsed as the long flag and keyed by `name` (#491). */
+  /** Short form such as `-t`. */
   short?: string
 }
 
@@ -49,8 +49,6 @@ export class MissingFlagValueError extends Error {
   }
 }
 
-// ───── Flag mapping & option resolution ─────
-
 export interface FlagMappingEntry {
   key: string
   coerce?: (value: string) => unknown
@@ -75,17 +73,12 @@ export function mapFlags(
   return result
 }
 
-/** Minimal interface compatible with Zod's safeParse — avoids a zod dependency in core. */
 export interface SafeParseable<T> {
   safeParse(data: unknown):
     | { success: true; data: T }
     | { success: false; error: { issues: Array<{ path: PropertyKey[]; message: string }> } }
 }
 
-/**
- * Layer plugin-factory options under parsed data so registration-time defaults
- * apply wherever the schema is evaluated (command dispatch, hooks).
- */
 export function withFactoryDefaults<T>(
   schema: SafeParseable<T>,
   defaults: Record<string, unknown>,
@@ -101,10 +94,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/**
- * Two-layer option resolution: registration options → CLI flags.
- * Merges sources, validates through a schema, and throws ErrorClass on failure.
- */
 export function resolveOptions<T>(
   schema: SafeParseable<T>,
   options: Record<string, unknown>,
@@ -124,15 +113,6 @@ export function resolveOptions<T>(
   return result.data
 }
 
-// ───── Flag parsing ─────
-
-/**
- * Rewrites the short flags declared in `flagDefs` to their long form: `-t x`,
- * `-t=x` and `-tx` read as `--table x` / `--table=x`. A flag's value is copied
- * as is, even when it looks like a short flag (`--name -t`), the same tokens
- * `parseFlags` takes as a value. Unknown short tokens, bundles such as `-fy`,
- * positionals and everything after `--` are left untouched.
- */
 export function expandShortFlags(argv: readonly string[], flagDefs: readonly FlagDef[]): string[] {
   const byName = new Map<string, FlagDef>()
   const byShort = new Map<string, FlagDef>()
@@ -161,7 +141,6 @@ export function expandShortFlags(argv: readonly string[], flagDefs: readonly Fla
   return expanded
 }
 
-/** Expands one `-x`, `-x=value` or `-xvalue` token, or returns undefined when it is not a declared short flag. */
 function expandShortToken(
   token: string,
   byShort: ReadonlyMap<string, FlagDef>,
@@ -169,9 +148,7 @@ function expandShortToken(
   const def = byShort.get(token.slice(0, 2))
   if (!def) return undefined
   const rest = token.slice(2)
-  // `-f=1` becomes `--force=1`, which parseFlags rejects like the long form.
   if (rest === '' || rest.startsWith('=')) return { def, token: `${def.name}${rest}` }
-  // Only a value flag takes an attached value: `-fy` is not a bundle and stays unknown.
   return def.type === 'boolean' ? undefined : { def, token: `${def.name}=${rest}` }
 }
 
@@ -207,7 +184,7 @@ export function parseFlags<const T extends readonly FlagDef[]>(argvInput: string
 
     const eqIdx = token.indexOf('=')
     const name = eqIdx === -1 ? token : token.slice(0, eqIdx)
-    // An undeclared short flag: skipping `-t` would run unscoped (#491).
+    // Skipping an undeclared short flag such as `-t` would run unscoped.
     if (!token.startsWith('--')) {
       throw new UnknownFlagError(name)
     }

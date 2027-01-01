@@ -3,7 +3,6 @@ import { z } from 'zod'
 
 import { createQuery, p, query as unboundQuery, t, table } from '../src/index.js'
 
-// Compile-time checks of the query API's inference; `bun run typecheck` runs them.
 // Queries are exported so declaration emit is checked too.
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
@@ -58,7 +57,6 @@ export const noInputs: Input<typeof noParams>[] = [
   { city: 'Berlin' },
 ]
 
-// Names and types survive refinements and up to two wrappers.
 export const wrapped = query`
   SELECT ${p.string('a').min(1).optional()}, ${p('b', z.int().nullable())},
     ${p.uint8('c').refine((c) => c > 0).default(1)}, ${p.date('d').optional().default('2026-01-01')},
@@ -78,7 +76,6 @@ assertType<
   >
 >()
 
-// t types and table columns infer their values.
 export const typed = query`
   SELECT * FROM ${events} WHERE city = ${p('city', events.column('city'))} AND kind = ${p('kind', events.column('kind'))}
     AND ${p('amount', t.decimal(10, 2))} > 0 AND ${p('big', t.int128())} > 0 AND ${p('day', t.date32())} > 0

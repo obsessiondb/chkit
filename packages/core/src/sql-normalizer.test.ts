@@ -8,7 +8,6 @@ import {
   stripSQLComments,
 } from './sql-normalizer.js'
 
-// The view SQL from issue #232: a `--` comment with an apostrophe between CTEs.
 const ISSUE_AS = [
   'WITH people_by_email AS (SELECT person_id, company_id, arrayJoin(emails) AS email FROM brain.person_identity),',
   "-- The attendee's company: through their person record, else through the email domain.",
@@ -66,7 +65,6 @@ const CASES: Array<{ name: string; input: string; expected: string }> = [
   },
   { name: '$ inside a name does not open a heredoc', input: 'SELECT 1 AS x$ -- $x\n', expected: 'SELECT 1 AS x$' },
   { name: 'CRLF line endings', input: 'SELECT 1 AS x\r\n-- note\r\n, 2 AS y', expected: 'SELECT 1 AS x , 2 AS y' },
-  // ClickHouse ends a line comment at \n only.
   { name: 'a lone CR does not end a line comment', input: 'SELECT 1 AS x -- note\r, 2 AS y', expected: 'SELECT 1 AS x' },
   {
     name: 'an unterminated block comment is kept for ClickHouse to report',
@@ -85,11 +83,9 @@ const CASES: Array<{ name: string; input: string; expected: string }> = [
     expected: 'SELECT id, email FROM app.users',
   },
   { name: 'Unicode whitespace collapses as before', input: 'SELECT\u00a01\u2028AS x', expected: 'SELECT 1 AS x' },
-  // Kept on purpose: preserving it would change existing snapshots (follow-up).
+  // Preserving it would change existing snapshots.
   { name: 'whitespace inside a string literal still collapses', input: "SELECT 'a  b' AS s", expected: "SELECT 'a b' AS s" },
   { name: '# followed by a letter is not a comment', input: 'SELECT 1 AS x #note', expected: 'SELECT 1 AS x #note' },
-  // `#` not followed by a space or `!` is a ClickHouse syntax error. A collapsed
-  // space after it would make it a `# ` comment that hides the rest.
   {
     name: 'a bare # on its own line stays a syntax error instead of hiding the next line',
     input: 'SELECT 1 AS x\n#\n, 2 AS y',
@@ -114,8 +110,6 @@ describe('normalizeSQLFragment', () => {
     })
   }
 
-  // Each property also checks that its inputs are mostly distinct, so a
-  // generator stuck in a short cycle cannot pass on a few hundred inputs.
   test('is idempotent', () => {
     const generated = randomInputs(20_000, 232)
     expect(new Set(generated).size).toBeGreaterThan(15_000)
@@ -138,8 +132,6 @@ describe('normalizeSQLFragment', () => {
     expect(damaged).toEqual([])
   })
 
-  // The generator, not the code under test, guarantees there is nothing to
-  // strip: comment markers and `#` only ever appear inside literals.
   test('matches a plain whitespace collapse when there are no comments', () => {
     const generated = commentFreeInputs(5_000, 31)
     expect(new Set(generated).size).toBeGreaterThan(4_000)
@@ -153,7 +145,6 @@ test('unlexable expressions retain quoted whitespace in the fallback', () => {
     expect(sqlExpressionFingerprint(value)).toBe(JSON.stringify(value))
   }
   expect(sqlExpressionFingerprint('concat(a;\n  x)')).toBe(sqlExpressionFingerprint(' concat(a; x) '))
-  // The fallback drops comments, not only whitespace.
   expect(sqlExpressionFingerprint('concat(a -- note\n, b')).toBe(JSON.stringify('concat(a , b'))
   expect(sqlExpressionFingerprint('concat(a')).not.toBe(sqlExpressionFingerprint('concat(a)'))
   expect(sqlExpressionFingerprint("s = 'A  B\\xZZ'")).not.toBe(sqlExpressionFingerprint("s = 'A B\\xZZ'"))
@@ -175,7 +166,6 @@ test('heredocs fingerprint like the literal ClickHouse 26.3 stores for them', ()
     expect(sqlExpressionFingerprint(heredoc)).toBe(sqlExpressionFingerprint(stored))
   }
   expect(sqlExpressionFingerprint("$$it's$$")).not.toBe(sqlExpressionFingerprint("$$its'$$"))
-  // A dollar sign inside a word is part of the identifier, not a heredoc.
   expect(sqlExpressionFingerprint('x$$a$$')).toBe(JSON.stringify(['x$$a$$']))
 })
 
@@ -192,7 +182,6 @@ test('isSyntheticEphemeralDefault accepts one defaultValueOfTypeName literal', (
   }
 })
 
-// Column default expressions (#234): comments go, everything else stays.
 const STRIP_CASES: Array<{ name: string; input: string; expected: string }> = [
   { name: 'a trailing -- comment', input: 'now() -- set on insert', expected: 'now()' },
   { name: 'a nested block comment', input: 'now() /* a /* nested */ b */ + 1', expected: 'now() + 1' },
@@ -211,7 +200,6 @@ const STRIP_CASES: Array<{ name: string; input: string; expected: string }> = [
   },
   { name: 'tokens around a comment stay apart', input: '1 -/**/-1', expected: '1 - -1' },
   { name: 'a stray # before a comment keeps its error', input: '#/* c */x', expected: '#\nx' },
-  // Whatever chkit renders after the expression must not turn the # into a `# ` comment.
   { name: 'a stray # at the end keeps its error', input: 'now() #', expected: 'now() #\n' },
   { name: 'a stray # before a final comment keeps its error', input: 'now() #\t-- c', expected: 'now() #\n' },
   { name: 'a stray # before trailing Unicode whitespace keeps its error', input: 'now() #\u00a0', expected: 'now() #\n' },
@@ -248,9 +236,7 @@ describe('stripSQLComments', () => {
   })
 })
 
-// Seeded so a failure reproduces. mulberry32 keeps its state in 32-bit integer
-// math; an LCG multiplied in floating point loses its low bits past 2^53 and
-// repeats after about 10,000 values.
+// mulberry32: an LCG multiplied in floating point loses its low bits past 2^53 and repeats after about 10,000 values.
 function createRandom(seed: number): () => number {
   let state = seed >>> 0
   return () => {
@@ -269,9 +255,7 @@ function randomInputs(count: number, seed: number): string[] {
   )
 }
 
-// SQL with comment markers only inside string literals, quoted identifiers and
-// heredocs. Whitespace follows every `-` and `/`, so no `--`, `//` or `/*`
-// forms outside them, and `#` never appears outside them.
+// Whitespace follows every `-` and `/`, so no comment marker forms outside a literal.
 function commentFreeInputs(count: number, seed: number): string[] {
   const random = createRandom(seed)
   const pick = (items: string[]) => items[Math.floor(random() * items.length)] ?? ''
@@ -283,7 +267,6 @@ function commentFreeInputs(count: number, seed: number): string[] {
     () => pick(['SELECT', 'FROM', 'a', 'b_1', 'x$', '1', '2.5', '1e-3', 'count', 'db.t']),
     () => pick(['(', ')', ',', '.', '+', '*', '=', '<']),
     () => `${pick(['-', '/'])}${pick([' ', '\n', '\t', '\u00a0'])}`,
-    // Ends with nothing, a doubled quote, an escaped quote or an escaped backslash.
     () => `'${literalBody()}${pick(['', "''", "\\'", '\\\\'])}'`,
     () => `\`${literalBody()}\``,
     () => `"${literalBody()}"`,
@@ -297,8 +280,6 @@ function commentFreeInputs(count: number, seed: number): string[] {
   )
 }
 
-// Every token except whitespace and closed comments, with whitespace inside
-// literals collapsed: what must survive normalization.
 function significantText(sql: string): string {
   return tokenizeSQL(sql)
     .filter((token) => !(isTrivia(token) && token.terminated))

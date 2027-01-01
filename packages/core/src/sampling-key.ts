@@ -34,8 +34,7 @@ export function samplingKeyProblem(def: TableDefinition, columns: ReadonlySet<st
       const fingerprint = plannedSamplingFingerprint(sample, mode)
       return keys.some(key => plannedSamplingFingerprint(key, mode) === fingerprint)
     }
-    // Before cast-sensitive planning, validation allowed re-quoting, spacing
-    // and arithmetic aliases around casts. Keep literal tokens exact on retry.
+    // Older versions accepted re-quoting, spacing and arithmetic aliases around casts. Literal tokens stay exact.
     if (!matches('planned') && !(hasShorthandCast(sample) && matches('membership'))) {
       return 'must be an element of primaryKey (or orderBy when primaryKey is omitted)'
     }
@@ -57,8 +56,7 @@ export function samplingKeyProblem(def: TableDefinition, columns: ReadonlySet<st
   return undefined
 }
 
-// ClickHouse compares the parsed expression, even when system.tables keeps
-// different spellings for the two keys, e.g. modulo(id, 8) and id % 8.
+// ClickHouse compares the parsed expression: modulo(id, 8) equals id % 8.
 const arithmetic = new Map([['%', 'modulo'], ['+', 'plus'], ['-', 'minus'], ['*', 'multiply'], ['/', 'divide']])
 
 export function samplingFingerprint(key: string): string {

@@ -2,15 +2,10 @@ import { codecAtomProblem, parseRawCodecAtoms } from './codec.js'
 import { type CodecValueType, codecHasReachableFloat, codecValueTypes } from './codec-type.js'
 import type { ColumnCodec, ColumnCodecSpec, ValidationIssueCode } from './model-types.js'
 
-/**
- * The rules ClickHouse (26.3, `allow_suspicious_codecs = 0`) applies to a
- * column codec, checked when chkit generates instead of when a migration fails
- * partway (#465). chkit-py's `codec_rules.py` is a 1:1 port.
- */
+/** ClickHouse's own rules with `allow_suspicious_codecs = 0`; chkit-py's `codec_rules.py` is a 1:1 port. */
 
 export interface CodecProblem {
   code: ValidationIssueCode
-  /** Completes `Table db.t column "c" `. */
   message: string
 }
 
@@ -19,7 +14,6 @@ type CodecClass = 'none' | 'general' | 'transform' | 'compression' | 'encryption
 interface ChainStep {
   kind: string
   codecClass: CodecClass
-  /** The typed codec, also for an atom of a raw codec that parses as one. */
   codec?: ColumnCodec
 }
 
@@ -43,7 +37,6 @@ const CODEC_CLASSES: Record<string, CodecClass> = {
 const GENERAL_LIST = 'LZ4, LZ4HC, ZSTD, Default'
 const FLOAT_SERIES_KINDS = new Set(['Gorilla', 'FPC', 'ALP'])
 
-/** The first problem of a column codec, or undefined when ClickHouse accepts it. */
 export function columnCodecProblem(spec: ColumnCodecSpec, columnType: string): CodecProblem | undefined {
   const atoms = Array.isArray(spec) ? spec : [spec]
   if (atoms.length === 0) {
@@ -72,11 +65,9 @@ function expandStep(atom: ColumnCodec): ChainStep[] | CodecProblem {
     }
     const name = text.match(/^\w+/)?.[0] ?? text
     const codecClass = CODEC_CLASSES[name]
-    // A typed kind whose arguments do not parse: `Delta(3)`, `T64('BIT')`.
     if (codecClass && codecClass !== 'encryption') {
       return { code: 'codec_parameter_invalid', message: `codec raw "${text}" has invalid arguments for ${name}` }
     }
-    // Codec names are case-sensitive: ClickHouse knows no `zstd`.
     const known = codecClass ? undefined : Object.keys(CODEC_CLASSES).find((kind) => kind.toLowerCase() === name.toLowerCase())
     if (known) {
       return { code: 'codec_unknown', message: `codec raw "${text}" names an unknown codec; codec names are case-sensitive: ${known}` }
@@ -142,7 +133,7 @@ function chainProblem(steps: ChainStep[]): CodecProblem | undefined {
 function typeProblem(steps: ChainStep[], columnType: string): CodecProblem | undefined {
   const values = codecValueTypes(columnType) ?? []
   for (const step of steps) {
-    // An explicit Delta/Gorilla size bypasses leaf checks; float reachability is checked below.
+    // An explicit Delta or Gorilla size bypasses ClickHouse's leaf checks.
     if ((step.codec?.kind === 'Delta' || step.codec?.kind === 'Gorilla') && step.codec.size !== undefined) continue
     const accepts = step.codec ? TYPE_RULES[step.codec.kind] : undefined
     let rejected = accepts ? values.find((value) => value.family !== 'dynamic' && !accepts(value)) : undefined
@@ -169,7 +160,6 @@ function hasWidth(value: CodecValueType, widths: readonly number[]): boolean {
   return value.width === undefined || widths.includes(value.width)
 }
 
-/** The value types each codec accepts, as ClickHouse 26.3 checks them. */
 const TYPE_RULES: Record<string, (value: CodecValueType) => boolean> = {
   Delta: (value) => value.width !== undefined && [1, 2, 4, 8].includes(value.width),
   DoubleDelta: (value) => NUMERIC_FAMILIES.has(value.family) && hasWidth(value, [1, 2, 4, 8]),

@@ -1,7 +1,7 @@
 import { isTrivia, sqlTokens, tokenizeSQL, type SQLToken, WHITESPACE } from './sql-lexer.js'
 
 interface SplitOptions {
-  /** Read `//`, `# ` and `#!` comments as ClickHouse does (#562). */
+  /** `//`, `# ` and `#!`; `--` comments are always stripped. */
   lineComments: boolean
 }
 
@@ -16,31 +16,16 @@ export function extractExecutableStatements(sql: string): string[] {
   return extract(sql, CLICKHOUSE).statements.map((piece) => piece.text)
 }
 
-/** An executable statement with the `--` comments that come before it (#831). */
 export interface ExecutableStatementWithComments {
-  /** The statement as `extractExecutableStatements` returns it. */
   sql: string
-  /**
-   * The `--` comments on lines of their own after the previous executable
-   * statement and before this one ends, trimmed, in file order. Each block
-   * holds the comments that only whitespace separates; a comment after SQL
-   * on its line is left out.
-   */
+  /** The `--` comments on lines of their own since the previous executable statement, in blocks that only whitespace separates. */
   commentBlocks: string[][]
 }
 
-/**
- * `extractExecutableStatements`, with the `--` comments that belong to each
- * statement: those between the end of the executable statement before it and
- * its own end. A comment after the last statement belongs to none. Like the
- * split, it reads a `--` inside a string, a quoted name, a block comment, a
- * heredoc or a `//`, `# ` or `#!` comment as text.
- */
 export function extractExecutableStatementsWithComments(sql: string): ExecutableStatementWithComments[] {
   const { statements, comments, stripped } = extract(sql, CLICKHOUSE)
   const result: ExecutableStatementWithComments[] = statements.map((piece) => ({ sql: piece.text, commentBlocks: [] }))
   let index = 0
-  // The offset of the last comment kept for the statement at `index`.
   let previousOffset: number | undefined
   for (const comment of comments) {
     while (index < statements.length && (statements[index]?.end ?? 0) <= comment.offset) {
@@ -60,19 +45,13 @@ export function extractExecutableStatementsWithComments(sql: string): Executable
   return result
 }
 
-/**
- * The statements chkit ran before #562, when the splitter did not know `//`,
- * `# ` and `#!` comments: it cut at a `;` inside one and read a quote, `/*` or
- * `$tag$` inside one as live. Only for telling whether a migration that an
- * older chkit applied in part resumes at the statements it recorded.
- */
+/** Only for telling whether a migration that an older chkit applied in part resumes at the statements it recorded. */
 export function extractLegacyExecutableStatements(sql: string): string[] {
   return extract(sql, BEFORE_562).statements.map((piece) => piece.text)
 }
 
 interface Piece {
   text: string
-  /** The offset of the `;` that ends it, or the end of its last character. */
   end: number
 }
 
@@ -80,7 +59,6 @@ interface LineComment {
   /** Its offset in the text with `--` comments stripped. */
   offset: number
   text: string
-  /** Only whitespace comes before it on its line. */
   ownLine: boolean
 }
 
@@ -118,9 +96,6 @@ function extract(
   sql: string,
   options: SplitOptions,
 ): { statements: Piece[]; comments: LineComment[]; stripped: string } {
-  // Strip single-line comments (--) while respecting quoted strings.
-  // We can't use a naive line-based filter because `--` inside string
-  // literals must be preserved.
   let stripped = ''
   const comments: LineComment[] = []
   const lexedEnd = lexedEndAt(sql)
@@ -130,7 +105,6 @@ function extract(
     const next = sql[i + 1] ?? ''
 
     if (ch === '-' && next === '-') {
-      // The comment runs to the end of the line; the newline stays.
       const newline = sql.indexOf('\n', i)
       const lineStart = sql.lastIndexOf('\n', i - 1) + 1
       comments.push({
@@ -154,19 +128,14 @@ function extract(
   }
 
   const statements = split(stripped, options)
-  // A statement made only of comments or spaces is not executable: ClickHouse
-  // rejects it as "Empty query" (for example a block comment after the last statement).
+  // ClickHouse rejects a statement made only of comments as "Empty query".
   const executable = statements.filter((piece) => hasExecutableContent(piece.text))
   if (executable.length === statements.length) return { statements, comments, stripped }
-  // Before #562 the splitter cut a `#` or `//` comment that holds a `;` in two;
-  // keeping the comment-only piece made ClickHouse reject the file instead of
-  // running the commented-out text after the `;`.
+  // The legacy split cuts a `#` or `//` comment at its `;`. Keeping the comment-only piece makes ClickHouse reject the file instead of running the commented-out text.
   if (!options.lineComments && [...sqlTokens(stripped, false)].some(isLineCommentWithSemicolon)) return { statements, comments, stripped }
   return { statements: executable, comments, stripped }
 }
 
-// The end of the string, quoted identifier, block comment, heredoc or, when
-// the options read them, `//`, `# ` or `#!` comment that starts at `i`.
 function regionEnd(
   sql: string,
   i: number,
@@ -178,8 +147,7 @@ function regionEnd(
   return lineCommentEnd(sql, i)
 }
 
-// ClickHouse reads `//`, `# ` and `#!` as a comment up to the next `\n`, which
-// stays; `#` before anything else is not a comment (ClickHouse rejects it).
+// ClickHouse reads `#` as a comment only before a space or `!`.
 function lineCommentEnd(sql: string, i: number): number | undefined {
   const ch = sql[i]
   const next = sql[i + 1]
@@ -188,13 +156,8 @@ function lineCommentEnd(sql: string, i: number): number | undefined {
   return newline === -1 ? sql.length : newline
 }
 
-// Where the ClickHouse lexer reads a heredoc, a block comment (they nest) or a
-// backtick-quoted name (with backslash escapes), the offset of its first
-// character maps to its end. The scanner takes these ends only where it is at
-// such a token itself. The legacy split does not know `//` and `#` comments, so
-// inside one it keeps its own reading and statements end where they did before
-// #562. The input is lexed once, only as far as an offset the scanner asks about, and
-// only when a token there could end elsewhere than the scanner reads it.
+// The legacy split does not know `//` and `#` comments, so inside one it keeps its own reading and statements end where they did before.
+// The input is lexed only as far as needed, and only when a token could end elsewhere than the scanner reads it.
 function lexedEndAt(sql: string): (i: number) => number | undefined {
   const tokens = sqlTokens(sql, false)
   const ends = new Map<number, number>()
@@ -218,9 +181,7 @@ function lexedEndAt(sql: string): (i: number) => number | undefined {
   }
 }
 
-// The end of the string, quoted identifier, block comment or heredoc that
-// starts at `i`, or undefined when none starts there: a `;` or `--` inside one
-// is text. An unclosed quote or block comment runs to the end of the input.
+// An unclosed quote or block comment runs to the end of the input.
 function quotedEnd(sql: string, i: number, lexedEnd: (i: number) => number | undefined): number | undefined {
   const ch = sql[i] ?? ''
   if (ch === '/' && sql[i + 1] === '*') {
@@ -248,8 +209,7 @@ function quotedEnd(sql: string, i: number, lexedEnd: (i: number) => number | und
 
 const HEREDOC_OPEN = /\$[A-Za-z0-9_]*\$/y
 
-// A backslash escapes the next character. A doubled quote ends one quoted part
-// and starts the next, which ends where the escaped quote would.
+// A doubled quote ends one quoted part and starts the next, which ends where the escaped quote would.
 function quoteEnd(sql: string, i: number, quote: string): number {
   for (let j = i + 1; j < sql.length; j += 1) {
     const ch = sql[j]
@@ -262,12 +222,9 @@ function quoteEnd(sql: string, i: number, quote: string): number {
   return sql.length
 }
 
-// True unless every token is whitespace or a terminated comment (`/* */`,
-// nested or not, `# `, `#!`, `//`; `--` comments are already stripped). An
-// unterminated comment counts as content, so ClickHouse reports it.
+// An unterminated comment counts as content, so ClickHouse reports it.
 function hasExecutableContent(statement: string): boolean {
-  // Only a statement that starts like a comment, or with a space trim() keeps,
-  // can be made only of comments and whitespace.
+  // Only these starts can lead to nothing but comments and whitespace.
   if (!/^[-/#]/.test(statement) && !WHITESPACE.test(statement[0] ?? '')) return true
   // The splitter appended the `;`; a trailing line comment would swallow it.
   const body = statement.endsWith(';') ? statement.slice(0, -1) : statement

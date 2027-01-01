@@ -62,7 +62,6 @@ function validateColumnCodec(
   issues: ValidationIssue[]
 ): void {
   if (!column.codec) return
-  // The type as rendered, like renderColumnType.
   const type = String(column.type).trim()
   const problem = columnCodecProblem(column.codec, column.nullable ? nullableColumnType(type) : type)
   if (!problem) return
@@ -76,8 +75,6 @@ function validateColumnCodec(
 
 const COLUMN_DEFAULT_KINDS: ReadonlySet<string> = new Set(['DEFAULT', 'MATERIALIZED', 'ALIAS', 'EPHEMERAL'])
 
-// Runs on raw definitions (toCreateSQL) and canonical ones (planDiff), where
-// `{ expression }` is already the `fn:` string; parseColumnDefault reads both.
 function validateColumnDefault(
   def: TableDefinition,
   column: ColumnDefinition,
@@ -105,17 +102,11 @@ function validateColumnDefault(
     return
   }
   if (typeof parsed.value !== 'string') return
-  // A string renders as a quoted literal for every kind. MATERIALIZED and ALIAS
-  // compute their value, so there it is almost always SQL written without
-  // { expression }; a constant string is spelled { expression: "'text'" }.
   if (kind === 'MATERIALIZED' || kind === 'ALIAS') {
     pushValidationIssue(issues, def, 'column_expression_requires_fn',
       describePlainStringExpression(subject, kind, parsed.value))
     return
   }
-  // DEFAULT and EPHEMERAL keep a string as a literal. On a column that cannot
-  // hold a string, one that starts with a function call is SQL written without
-  // { expression }: ClickHouse rejects the literal, or reads it as NULL (#234).
   if ((kind !== 'DEFAULT' && kind !== 'EPHEMERAL') || !startsWithFunctionCall(parsed.value)) return
   const type = typeof column.type === 'string' ? column.type.trim() : ''
   if (columnTypeAcceptsStringLiteral(type)) return
@@ -137,25 +128,18 @@ function validateDefaultExpression(
       `${subject} has an empty default expression. Put the SQL in default: { expression: "<sql>" }${removable ? ', or remove default' : ''}.`)
     return
   }
-  // The expression is rendered mid-statement, so an open string, quoted
-  // identifier or block comment would swallow the SQL after it, the next
-  // statements of the migration file included.
+  // An open string, quoted identifier or block comment would swallow the SQL after it, the next statements of the migration file included.
   const tokens = tokenizeSQL(sql)
   const unterminated = tokens.find((token) => !token.terminated)
   if (unterminated !== undefined) {
     pushValidationIssue(issues, def, 'column_default_invalid',
       `${subject} has default expression ${JSON.stringify(sql)} with an unterminated ${describeOpenToken(unterminated)}, which would swallow the rest of the generated SQL. Close it or remove it.`)
   }
-  // ClickHouse reads `#` as a comment only before a space or `!`; any other
-  // `#` is a syntax error. Report it here instead of at migrate: at the end of
-  // an expression it used to turn the ` COMMENT` or ` CODEC` rendered after it
-  // into a comment, and the statement applied without them.
+  // ClickHouse reads `#` as a comment only before a space or `!`; a stray one at the end would hide the COMMENT or CODEC rendered after it.
   if (tokens.some(isStrayHash)) {
     pushValidationIssue(issues, def, 'column_default_invalid',
       `${subject} has default expression ${JSON.stringify(sql)} with a # that starts no comment, which ClickHouse rejects. Remove it, or put a space after it to start a comment: "# note".`)
   }
-  // The prefix only marks a plain string as SQL. Inside an expression it is
-  // text: `{ expression: 'fn:now()' }` would render `DEFAULT fn:now()`.
   if (keepsLegacyPrefix(rendered)) {
     const unprefixed = rendered.slice(LEGACY_EXPRESSION_PREFIX.length).trim()
     pushValidationIssue(issues, def, 'column_default_invalid',
@@ -163,8 +147,6 @@ function validateDefaultExpression(
   }
 }
 
-// Whether validateDefaultExpression accepts `sql`, so that a message can
-// suggest it as the fix.
 function passesExpressionChecks(sql: string): boolean {
   const rendered = renderDefault({ expression: sql })
   return (
@@ -183,7 +165,6 @@ function isStrayHash(token: SQLToken): boolean {
   return token.kind === 'punctuation' && token.text === '#'
 }
 
-// The lexer leaves only strings, quoted identifiers and block comments open.
 function describeOpenToken(token: SQLToken): string {
   if (token.kind === 'block_comment') return 'block comment'
   if (token.kind === 'quoted_identifier') return 'quoted identifier'
@@ -199,9 +180,6 @@ function describePlainStringExpression(subject: string, kind: 'MATERIALIZED' | '
   return `${subject} is ${kind} with plain string default ${JSON.stringify(value)}, which renders as the quoted literal ${literal} instead of SQL. Use ${asSQL}, or default: { expression: ${JSON.stringify(literal)} } for a constant string.`
 }
 
-// `effectiveType` is the type as rendered, with `nullable: true` applied. The
-// quoted-text option is for a type chkit misreads, such as a string type it
-// does not know: on the types it recognizes, that literal is what fails.
 function describeQuotedFunctionDefault(
   subject: string,
   kind: 'DEFAULT' | 'EPHEMERAL',
@@ -222,12 +200,6 @@ function describeQuotedFunctionDefault(
   return `${subject} has default ${JSON.stringify(value)}, a plain string that looks like a SQL function call. Plain strings render as quoted literals (${kind} ${literal}), ${outcome}. ${asSQL} If chkit misjudged the type and the column should ${kind === 'EPHEMERAL' ? 'hold' : 'store'} this text, use default: { expression: ${JSON.stringify(literal)} }.`
 }
 
-/**
- * The plain string as the `{ expression }` a message suggests, with the SQL it
- * renders on one line, or undefined when validation would reject that
- * expression too (no SQL, a leftover `fn:` prefix, an unterminated token or a
- * stray `#`).
- */
 function suggestedExpression(value: string): { expression: string; rendered: string } | undefined {
   const expression = trimExpression(value)
   if (!passesExpressionChecks(expression)) return undefined
@@ -326,9 +298,7 @@ function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]
         issues, def, 'column_default_kind_invalid', `Invalid defaultKind on column "${column.name}"`
       )
     }
-    // Kafka already rejects every default and column kind (kafka_column_default),
-    // which also covers the codec of an ALIAS or EPHEMERAL column; one error per
-    // mistake.
+    // Kafka already rejects every default and column kind (kafka_column_default): one error per mistake.
     if (!kafka) validateUnstoredColumnCodec(def, column, issues)
     validateColumnCodec(def, column, issues)
     if (!kafka) validateColumnDefault(def, column, issues)
@@ -400,8 +370,7 @@ function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]
     }
     projectionSeen.add(projection.name)
 
-    // A projection carrying both keys satisfies the union, so TypeScript admits
-    // it. Renders as index-only and drops the SELECT body on the floor.
+    // TypeScript admits both keys, and rendering would silently drop the SELECT body.
     if ('index' in projection && 'query' in projection) {
       pushValidationIssue(
         issues,
@@ -457,12 +426,7 @@ function validateTableDefinition(def: TableDefinition, issues: ValidationIssue[]
   validateUnstoredColumnReferences(def, columnSet, issues)
 }
 
-/**
- * ClickHouse accepts PARTITION BY, PRIMARY KEY and ORDER BY only on engines
- * that support sort order (MergeTree family, EmbeddedRocksDB, S3, ...). The
- * renderer omits them for other engines, so a key set there would be dropped
- * silently; reject it instead. Kafka reports its own clauses.
- */
+/** The renderer omits keys on engines without sort order, so one set there would be dropped silently. */
 function validateSortOrderSupport(def: TableDefinition, issues: ValidationIssue[]): void {
   if (supportsSortOrder(def.engine) || isKafkaEngine(def.engine)) return
   const fields = (['partitionBy', 'primaryKey', 'orderBy'] as const).filter((field) => {
@@ -482,8 +446,7 @@ function validateSortOrderSupport(def: TableDefinition, issues: ValidationIssue[
 
 function validateUnstoredColumnCodec(def: TableDefinition, column: ColumnDefinition, issues: ValidationIssue[]): void {
   const kind = column.defaultKind
-  // A bare `EPHEMERAL CODEC(...)` parses the codec as the default expression.
-  // After an EPHEMERAL default or comment ClickHouse accepts the codec.
+  // A bare `EPHEMERAL CODEC(...)` parses the codec as the default expression; after a default or comment ClickHouse accepts it.
   const bareEphemeral = kind === 'EPHEMERAL' && column.default === undefined && !column.comment
   if (column.codec && (kind === 'ALIAS' || bareEphemeral)) {
     pushValidationIssue(
@@ -493,11 +456,7 @@ function validateUnstoredColumnCodec(def: TableDefinition, column: ColumnDefinit
   }
 }
 
-/**
- * Flags ALIAS and EPHEMERAL columns named directly where ClickHouse needs a
- * stored column. References inside larger expressions (`toStartOfDay(day)`,
- * TTL) are left for ClickHouse to report at migrate time.
- */
+/** References inside larger expressions are left for ClickHouse to report. */
 function validateUnstoredColumnReferences(
   def: TableDefinition,
   columnSet: ReadonlySet<string>,
@@ -521,9 +480,6 @@ function validateUnstoredColumnReferences(
   }
   check('orderBy', normalizeKeyColumns(def.orderBy, columnSet))
   check('primaryKey', normalizeKeyColumns(def.primaryKey, columnSet))
-  // Fragments are read without their comments, as canonicalization stores them
-  // (#232), so raw definitions (toCreateSQL) and canonical ones (planDiff)
-  // check the same fragment text.
   check('partitionBy', splitTopLevelComma(stripWrappingParens(normalizeStoredSQL(def.partitionBy ?? ''))))
   check('engine', engineArguments(def.engine))
   // ClickHouse indexes an ALIAS column by its expression, but not an EPHEMERAL one.
@@ -538,8 +494,6 @@ function validateUnstoredColumnReferences(
     } catch {
       continue
     }
-    // A token followed by `(` is a function that merely shares the column's name,
-    // and one after AS names an output alias.
     const names = tokens.map(unquoteColumnName)
     const read = new Set(names.filter((name, i) =>
       unstored.get(name) === 'EPHEMERAL' && tokens[i + 1] !== '(' && tokens[i - 1]?.toUpperCase() !== 'AS'
@@ -553,7 +507,6 @@ function validateUnstoredColumnReferences(
   }
 }
 
-/** Bare engine arguments, with one tuple level flattened: `SummingMergeTree((a, b))`. */
 function engineArguments(engine: string): string[] {
   // Only MergeTree-family parameters name columns; e.g. Distributed takes a cluster name.
   const args = /^\s*\w*MergeTree\s*\(([\s\S]*)\)\s*$/.exec(engine)?.[1] ?? ''
@@ -562,7 +515,6 @@ function engineArguments(engine: string): string[] {
     .filter((arg) => !arg.startsWith("'"))
 }
 
-/** A column name with its backtick or double-quote identifier quotes removed. */
 function unquoteColumnName(token: string): string {
   const trimmed = token.trim()
   const quote = trimmed.charAt(0)
@@ -631,8 +583,7 @@ function validateMaterializedViewDefinition(
   }
 }
 
-// Pull cannot recover a redacted password. Ignore the source for comparison,
-// even though a replacement for another field still writes the entire source.
+// Pull cannot recover a redacted password, so the source is not compared.
 export function dictionarySourceIsHidden(source: string): boolean {
   return source.includes('[HIDDEN]')
 }
@@ -772,9 +723,6 @@ function validateViewSecurity(def: Extract<SchemaDefinition, { kind: 'view' | 'm
   }
 }
 
-// Names are quoted and escaped when rendered, so any character is safe except
-// those ClickHouse cannot store in a name. Catching them here gives a clear
-// error instead of a server-side failure (e.g. names from a CDC source catalog).
 function validateIdentifiers(def: SchemaDefinition, issues: ValidationIssue[]): void {
   for (const { label, name } of collectIdentifiers(def)) {
     const problem = describeInvalidIdentifier(name)
@@ -804,7 +752,6 @@ function validDatabaseEngine(engine: string): boolean {
   return depth === 0
 }
 
-// Other parts of the clause can change in the same edit as the affected token.
 function hasAmbiguousQuotedWhitespace(previous: string, next: string): boolean {
   if (previous === next || !/\s{2}|[^\S ]/.test(next)) return false
   const quoted = (sql: string) => tokenizeSQL(sql)
@@ -907,18 +854,7 @@ export function assertValidDefinitions(definitions: SchemaDefinition[]): void {
   if (issues.length > 0) throw new ValidationError(issues)
 }
 
-/**
- * Schema issues that are reported but never fail: a plain string default that
- * is one quoted SQL string literal, such as `"'standard'"`. It renders as
- * `'''standard'''` and keeps the quotes in the value, which is usually SQL
- * written without `{ expression }`. A value may contain quotes, so it only warns.
- *
- * A refreshable materialized view without APPEND whose target is `Replicated*`
- * also only warns: ClickHouse refuses it in a non-replicated database (Atomic),
- * but ObsessionDB, ClickHouse Cloud and Replicated databases accept it, and
- * the server default is unknown offline. A declared Replicated view database
- * needs no warning.
- */
+/** Only warns about a refreshable view without APPEND on a `Replicated*` target: an Atomic database refuses it, but ObsessionDB, ClickHouse Cloud and Replicated databases accept it. */
 export function collectDefinitionWarnings(definitions: SchemaDefinition[]): ValidationIssue[] {
   const issues: ValidationIssue[] = []
   for (const def of definitions) {
@@ -965,11 +901,7 @@ function warnReplaceRefreshOfReplicatedTarget(
   )
 }
 
-/**
- * A plain string default that is exactly one terminated `'…'` literal, with
- * its value, or no value when the literal has backslash escapes (`\n`,
- * `\x41`), which chkit does not decode. `fn:` strings are expressions.
- */
+/** Has no `value` when the literal has backslash escapes, which chkit does not decode. */
 function quotedStringDefault(value: ColumnDefaultValue | undefined): { raw: string; value: string | undefined } | undefined {
   if (value === undefined) return undefined
   const parsed = parseColumnDefault(value)

@@ -2,10 +2,7 @@ import { renderQualifiedName } from './identifier.js'
 import { identifierName, isTrivia, tokenizeSQL } from './sql-lexer.js'
 import { stringLiteral } from './sql-literal.js'
 
-/**
- * Stops a MODIFY QUERY whose query outputs a column the view's target lacks:
- * ClickHouse accepts it, then drops that column's values on every insert.
- */
+/** ClickHouse accepts a MODIFY QUERY that outputs a column the target lacks, then drops that column's values on every insert. */
 export async function assertViewOutputsInTarget(sql: string, query: <T>(sql: string) => Promise<T[]>): Promise<void> {
   const tokens = tokenizeSQL(sql).filter((token) => !isTrivia(token))
   const word = (i: number) => tokens[i]?.text.toUpperCase()
@@ -33,17 +30,11 @@ export async function assertViewOutputsInTarget(sql: string, query: <T>(sql: str
   )
 }
 
-/** The columns of `source` a view can write to: not `ALIAS` or `MATERIALIZED` ones. */
 export async function listWritableColumns(source: string, query: <T>(sql: string) => Promise<T[]>): Promise<string[]> {
   return (await query<{ name: string; default_type: string }>(`DESCRIBE TABLE ${source}`))
     .flatMap((column) => /^(ALIAS|MATERIALIZED)$/.test(column.default_type) ? [] : [column.name])
 }
 
-/**
- * The `TO [db.]name` of a `CREATE MATERIALIZED VIEW` statement: the first
- * top-level `TO` after the view name and before `AS`. A materialized view with
- * an inner table has none.
- */
 export function parseMaterializedViewTarget(
   createQuery: string | undefined,
   fallbackDatabase: string
@@ -54,7 +45,6 @@ export function parseMaterializedViewTarget(
     const token = tokens[i]
     return token ? identifierName(token) : undefined
   }
-  // Skip `CREATE MATERIALIZED VIEW <db>.<name>`.
   let i = tokens[4]?.text === '.' ? 6 : 4
   let depth = 0
   for (; i < tokens.length; i++) {
@@ -64,7 +54,6 @@ export function parseMaterializedViewTarget(
     else if (token.text === ')') depth--
     if (depth !== 0 || token.kind !== 'identifier') continue
     const keyword = token.text.toUpperCase()
-    // A materialized view with an inner table has an engine and no `TO`.
     if (keyword === 'AS' || keyword === 'ENGINE') return undefined
     if (keyword !== 'TO') continue
     const first = nameAt(i + 1)

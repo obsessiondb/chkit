@@ -13,7 +13,6 @@ describe('nullable column types', () => {
     }
   })
 
-  // ClickHouse rejects Nullable(LowCardinality(T)) and stores LowCardinality(Nullable(T)).
   test('renders a nullable LowCardinality column as LowCardinality(Nullable(T))', () => {
     const inline = definition({ name: 'value', type: 'LowCardinality(Nullable(String))' })
     const property = definition({ name: 'value', type: 'LowCardinality(String)', nullable: true })

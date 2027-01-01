@@ -59,7 +59,6 @@ describe('stripWrappingParens', () => {
   test('reads a paren inside a heredoc as text (#587)', () => {
     expect(stripWrappingParens('($$a)$$)')).toBe('$$a)$$')
     expect(stripWrappingParens('($t$(a$t$)')).toBe('$t$(a$t$')
-    // The first `(` closes right after its heredoc, not at the end.
     expect(stripWrappingParens('($$($$) || ($$)$$)')).toBe('($$($$) || ($$)$$)')
   })
 })
@@ -88,7 +87,6 @@ describe('findMatchingParen', () => {
   })
 
   test('ignores parens inside quotes', () => {
-    // The ')' inside the quoted region must not close the group.
     expect(findMatchingParen('(`w)x`) tail', 0)).toBe(6)
     expect(findMatchingParen("('a)b') tail", 0)).toBe(6)
   })
@@ -104,15 +102,12 @@ describe('findMatchingParen', () => {
   })
 
   test('reads a `$` as ClickHouse does where no heredoc closes (#587)', () => {
-    // No second `$$`: the `$`s are punctuation and the parens are structure.
     expect(findMatchingParen('($$a) tail', 0)).toBe(4)
-    // `f$$` is a name, so the later `$$` opens no heredoc.
     expect(findMatchingParen('(f$$(x) || $$) tail', 0)).toBe(13)
   })
 })
 
-// test/fixtures/sql-scan.json is shared with chkit-py (tests/test_sql_scan.py):
-// both ports read a heredoc and a comment as text, not structure (#596).
+// test/fixtures/sql-scan.json is shared with chkit-py (tests/test_sql_scan.py).
 describe('heredoc and comment cases shared with chkit-py (#596)', () => {
   for (const { name, input, expected } of fixture.splitTopLevelComma) {
     test(`splitTopLevelComma: ${name}`, () => {
@@ -139,8 +134,7 @@ describe('heredoc and comment cases shared with chkit-py (#596)', () => {
   }
 })
 
-// The scanners as they were before #596, which skipped only quotes. On input
-// without heredocs and comments the lexer-based ones must agree with them.
+// Skips only quotes, so it must agree with the lexer-based scanners on input without heredocs and comments.
 function legacySplitTopLevelComma(input: string): string[] {
   const out: string[] = []
   let current = ''
@@ -206,7 +200,6 @@ function legacySpaceAfterCommas(input: string): string {
 }
 
 function legacyNormalizeProjectionIndex(index: string): string {
-  // Feed both comma scanners the same tokens, including whitespace inside quotes.
   let expression = normalizeStoredSQL(index)
   for (let stripped = stripWrappingParens(expression); stripped !== expression; ) {
     expression = stripped
@@ -218,15 +211,11 @@ function legacyNormalizeProjectionIndex(index: string): string {
   return `(${parts.map(legacyNormalizeProjectionIndex).join(', ')})`
 }
 
-// Pieces that exercise every branch of the old scanners: quotes of each kind,
-// escapes, parens, commas, keywords inside and next to words, and the
-// characters that start comments and heredocs (`-`, `/`, `*`, `#`, `$`).
 const PIECES = [
   'SETTINGS', 'settings', 'xSETTINGS', '1SETTINGS', '$SETTINGS', 'COMMENT', 'ORDER BY', 'a', 'b_1', '1', '1.5e3',
   '(', ')', ',', ', ', ' ', '\n', '\t', "'", '"', '`', '\\', "''", '$', '-', '/', '*', '#', ';', '=', '.', 'é',
 ]
 
-// A seeded generator (mulberry32) keeps the inputs the same on every run.
 function randomInputs(seed: number, count: number): string[] {
   let state = seed
   const next = (): number => {

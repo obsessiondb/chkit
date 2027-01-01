@@ -19,8 +19,7 @@ export function parseEnum(entries: string[]): { width: 1 | 2; members: EnumMembe
   const members: EnumMember[] = []
   if (entries.length === 0) return undefined
   for (const entry of entries) {
-    // A quoted label, then nothing or `= value`. Scanned, not matched with a
-    // regex, so a long run of whitespace cannot backtrack.
+    // Scanned, not matched with a regex, so a long run of whitespace cannot backtrack.
     if (!entry.startsWith("'")) return undefined
     const labelEnd = findQuoteEnd(entry, 0, "'")
     if (labelEnd >= entry.length) return undefined
@@ -71,8 +70,7 @@ function stateFamily(type: string, tokens: SQLToken[], index: number, close: num
     const resamples = suffix.match(/Resample/g)?.length ?? 0
     return splitTopLevelComma(type.slice(open.end, end)).length === 1 + 3 * resamples ? name : undefined
   }
-  // Skip outer combinators' containers. The first input decides between mapped
-  // arrays and the Map combinator, regardless of a later ArgMax ordering key.
+  // Skips outer combinators' containers. The first input decides between mapped arrays and the Map combinator.
   let wrappers = suffix.match(/Array|ForEach|Map/g)?.length ?? 0
   for (let i = index + 1; i < tokens.length; i++) {
     const token = tokens[i]

@@ -7,8 +7,6 @@ function kinds(sql: string): Array<[SQLToken['kind'], string]> {
   return tokenizeSQL(sql).map((token) => [token.kind, token.text])
 }
 
-// Where a `$tag$` opener at `i` ends: the first later occurrence of the same
-// `$tag$`, found by searching the rest of the input (the lexer before #585).
 function searchedHeredocEnd(sql: string, i: number): number | undefined {
   const opener = /^\$[A-Za-z0-9_]*\$/.exec(sql.slice(i))?.[0]
   if (opener === undefined) return undefined
@@ -16,7 +14,6 @@ function searchedHeredocEnd(sql: string, i: number): number | undefined {
   return close === -1 ? undefined : close + opener.length
 }
 
-// A deterministic linear congruential generator, so a failure reproduces.
 function seededRandom(seed: number): () => number {
   let state = seed
   return () => {
@@ -155,14 +152,12 @@ describe('tokenizeSQL', () => {
 
   test('lexes many distinct unclosed $tag$ openers in linear time (#585)', () => {
     const count = 16_000
-    // Same shape and length; only the openers make the lexer look for a closer.
     const openers = Array.from({ length: count }, (_, k) => `$t${k}$`).join(' ')
     const names = Array.from({ length: count }, (_, k) => `_t${k}_`).join(' ')
     tokenizeSQL(openers.slice(0, 1000))
     // The fastest of three runs, so a pause in one does not set the bound.
     const baseline = Math.min(...[1, 2, 3].map(() => elapsedMs(() => tokenizeSQL(names))))
     const withOpeners = elapsedMs(() => tokenizeSQL(openers))
-    // A search per opener to the end of the input makes this 100x the baseline or more.
     expect(withOpeners).toBeLessThan(10 * baseline + 250)
   })
 
@@ -180,7 +175,6 @@ describe('tokenizeSQL', () => {
     for (const name of ['2024_events', '1e5x', '0x1G', '0b101x']) {
       expect(kinds(name)).toEqual([['identifier', name]])
     }
-    // ClickHouse ends such a name at `$`: `1a$b` is `1a` followed by `$b`.
     expect(kinds('1a$b')).toEqual([
       ['identifier', '1a'],
       ['identifier', '$b'],
@@ -203,7 +197,6 @@ describe('tokenizeSQL', () => {
       ['punctuation', '.'],
       ['number', '2'],
     ])
-    // After a dot only digits form a number, so `1e5` there is a name.
     expect(kinds('db.1e5')).toEqual([
       ['identifier', 'db'],
       ['punctuation', '.'],
@@ -223,8 +216,7 @@ describe('tokenizeSQL', () => {
     expect(tokenizeSQL("'abc'")[0]?.terminated).toBe(true)
   })
 
-  // Checked with clickhouse-format on 24.9 and 26.3 (#934), except U+1680, which
-  // ClickHouse rejects and chkit reads as whitespace.
+  // ClickHouse rejects U+1680, which chkit reads as whitespace.
   test('reads the Unicode spaces ClickHouse skips as whitespace', () => {
     const spaces = '\u0085\u00a0\u1680\u180e\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u200b\u200c\u200d\u2028\u2029\u202f\u205f\u2060\u3000\ufeff'
     for (const space of spaces) {
@@ -235,7 +227,6 @@ describe('tokenizeSQL', () => {
     }
   })
 
-  // Checked on ClickHouse 24.9 and 26.3 (#937).
   test('reads Unicode quotes up to the first closing one, without escapes', () => {
     expect(kinds("‘it's \\’x“a”“b”")).toEqual([
       ['string', "‘it's \\’"],
@@ -280,8 +271,7 @@ describe('identifierName / stringLiteralValue', () => {
     expect(c && stringLiteralValue(c)).toBe("x'y")
   })
 
-  // test/fixtures/quoted-escapes.json is shared with chkit-py and checked
-  // against the server by quoted-escapes.e2e.test.ts (#639).
+  // test/fixtures/quoted-escapes.json is shared with chkit-py and checked against the server by quoted-escapes.e2e.test.ts.
   test('reads escapes in quoted names and strings as ClickHouse does', () => {
     const read = fixture.cases.map(({ sql }) => {
       const tokens = tokenizeSQL(sql)

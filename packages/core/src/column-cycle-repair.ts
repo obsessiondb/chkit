@@ -12,35 +12,12 @@ import type { ColumnDefinition, MigrationOperation, SchemaDefinition } from './m
 import { orderByDependencies, stronglyConnectedComponents, type DependencyGraph } from './object-dependencies.js'
 import { compareCodePoints } from './order.js'
 
-/** The schema before and after a plan, which the column statement order reads. */
 export interface ColumnStatementDefinitions {
   previous: SchemaDefinition[]
   next: SchemaDefinition[]
 }
 
-/**
- * For each `modified` column K, the `modified` columns whose MODIFY must run
- * before the MODIFY that gives K its new expression (#769). ClickHouse
- * rejects an expression that closes a cycle. K's new expression closes one
- * through column P when it reads a column that leads to P, and P's old
- * expression reads a column that leads back to K, which P's new expression
- * no longer reads. "Leads to" follows reads that both the old and the new
- * expression of their column have, so the path exists in every intermediate
- * state and only P's MODIFY breaks it. On the way to P it also follows the
- * reads of `added` columns: the MODIFY runs after the ADD of every added
- * column its expression reads through them. Every such P is read by K's new
- * expression through the new schema, so these edges can't form a cycle unless
- * the new schema has one.
- *
- * Such a K, P and every column between them lie on a cycle of old and new
- * reads, so the search starts from the old reads that P drops and keeps to
- * the columns on such cycles (#789). Beyond work linear in the reads, it
- * searches those columns once for each old read that a P drops, and once
- * more for each such read and P when the first search finds a K: a deep
- * chain of defaults costs no more than a short one, unless many dropped
- * reads lead into the same long part of a cycle. Beyond the result, memory
- * stays linear in the reads.
- */
+/** For each `modified` column, the columns whose MODIFY must run first: ClickHouse rejects an expression that closes a cycle with an old one. */
 export function cycleReleases(
   reads: DependencyGraph,
   oldReads: DependencyGraph,
@@ -48,7 +25,6 @@ export function cycleReleases(
   modified: ReadonlySet<string>
 ): Map<string, string[]> {
   const cyclic = onCycles(reads, oldReads)
-  // Column → the columns that lead to it, the first step from K excluded.
   const leadsFrom = new Map<string, string[]>()
   for (const [column, columnReads] of reads) {
     if (!cyclic.has(column)) continue
@@ -76,8 +52,7 @@ export function cycleReleases(
   }
   const stableReads = (column: string) =>
     [...(reads.get(column) ?? [])].filter((read) => oldReads.get(column)?.has(read))
-  // Dropped read → the breakers that drop it. Each closure is searched,
-  // used and let go, so the searches need memory linear in the reads.
+  // Each closure is searched and let go, so memory stays linear in the reads.
   const droppedBy = new Map<string, string[]>()
   for (const breaker of [...modified].sort(compareCodePoints)) {
     if (!cyclic.has(breaker)) continue
@@ -106,12 +81,6 @@ export function cycleReleases(
   return new Map([...released].map(([key, breakers]) => [key, [...breakers]]))
 }
 
-/**
- * The columns that lie on a cycle of `reads` and `oldReads` together, or on
- * a path between two such cycles: what is left after taking away, again and
- * again, every column that reads none of the rest or that none of the rest
- * reads.
- */
 function onCycles(reads: DependencyGraph, oldReads: DependencyGraph): Set<string> {
   const readsOf = new Map<string, Set<string>>()
   const readBy = new Map<string, Set<string>>()
@@ -145,28 +114,10 @@ function onCycles(reads: DependencyGraph, oldReads: DependencyGraph): Set<string
   return left
 }
 
-/**
- * The units of work the cycle repair did in the last `orderColumnStatements`,
- * the same in both ports, for tests that bound it.
- */
+/** For tests that bound the work; chkit-py counts the same units. */
 export const cycleRepairWork = { units: 0 }
 
-/**
- * The sorted statement order, with the temporary default cycles it closes
- * broken where the reads are certain (#775). Each table is replayed on its
- * own, with its own work budget, and gives only edges that make a closing
- * statement wait for a breaker (`breakClosedCycles`); one more sort with
- * those edges gives the order. A RENAME COLUMN keeps its column on the
- * graph under the new name (`renamedColumns`). A table is left out, and
- * keeps its sorted order, when a rename in `renames` is one
- * `renamedColumns` does not model, when one of its expressions is not plain
- * (`plainReads`), when a
- * statement's key could be one of its columns or another table's, when a
- * prerequisite links its statements to another table's (keys of two tables
- * can be the same), when no statement can break its cycle, or when its
- * replay runs out of work. Only the columns that `cycleCandidates` finds
- * take part.
- */
+/** A table keeps its sorted order when its reads are uncertain, its keys are ambiguous or its replay runs out of work. */
 export function repairedOrder(
   prerequisites: number[][],
   statements: MigrationOperation[],
@@ -174,8 +125,7 @@ export function repairedOrder(
   renames: readonly ColumnRename[]
 ): number[] {
   cycleRepairWork.units = 0
-  // Every search below walks prerequisites in index order, so the work it
-  // does, and where the budget ends, is the same in both ports.
+  // Index order makes the work, and where the budget ends, the same in chkit-py.
   prerequisites = prerequisites.map((before) => [...before].sort((a, b) => a - b))
   const sorted = orderByDependencies(
     prerequisites.map((_, index) => index),
@@ -186,10 +136,7 @@ export function repairedOrder(
   const excluded = new Set(columns.ambiguous)
   const renamed = renamedColumns(renames, definitions)
   for (const table of renamed.excluded) excluded.add(table)
-  // Statements connected through prerequisites. A connection to another
-  // table's statement, or to a statement of no known table, leaves the
-  // tables out: the repair must not move a statement of a table that keeps
-  // its sorted order.
+  // The repair must not move a statement of a table that keeps its sorted order.
   const component = connectedStatements(prerequisites)
   const owners = statementTables(statements, columns.of, definitions, renames)
   const tablesOf = new Map<number, Set<string | undefined>>()
@@ -201,7 +148,6 @@ export function repairedOrder(
   for (const tables of tablesOf.values()) {
     if (tables.size > 1) for (const table of tables) if (table !== undefined) excluded.add(table)
   }
-  // Only a table with a column statement can close a cycle while the plan runs.
   const active = new Set<string>()
   for (const column of columns.of) {
     if (column !== undefined && !excluded.has(column.table)) active.add(column.table)
@@ -211,8 +157,6 @@ export function repairedOrder(
   const newPlain = plainFacts(definitions.next, active)
   for (const [table, graph] of oldPlain.plain) oldPlain.plain.set(table, renamedGraph(graph, renamed.ids))
   for (const table of [...oldPlain.uncertain, ...newPlain.uncertain]) active.delete(table)
-  // Per table: the columns that may close a cycle, the size of its replay
-  // (those columns and all their reads) and its old expressions.
   const candidates = new Map<string, Set<string>>()
   const size = new Map<string, number>()
   const initial = new Map<string, Array<[string, ReadonlySet<string>]>>()
@@ -231,7 +175,6 @@ export function repairedOrder(
       [...(oldPlain.plain.get(table) ?? [])].filter(([column]) => found.has(column))
     )
   }
-  // The statements each table replays.
   const replayed = new Map<string, number[]>()
   const ids = columns.of.map((column) => column?.id)
   sorted.forEach((index) => {
@@ -258,10 +201,8 @@ export function repairedOrder(
   for (const [table, list] of replayed) {
     const roots = [...new Set(list.map((index) => component[index] ?? index))]
     const scheduled = roots.flatMap((root) => connected.get(root) ?? []).sort((a, b) => a - b)
-    // The budget also covers the prerequisites the breaker checks walk.
     let total = size.get(table) ?? 0
     for (const index of scheduled) total += prerequisites[index]?.length ?? 0
-    // The columns whose reads the replay changes: the others keep their old reads throughout.
     const changed = new Set<string>()
     for (const index of list) {
       if (changes.has(index) || statements[index]?.type === 'alter_table_drop_column') changed.add(ids[index] ?? '')
@@ -277,19 +218,7 @@ export function repairedOrder(
   return groupOrder(extended, groups, groupOf)
 }
 
-/**
- * How the cycle repair sees the `renames` (#827): ClickHouse rewrites every
- * DEFAULT, MATERIALIZED and ALIAS expression that reads a renamed column to
- * its new name, so a RENAME COLUMN releases the old name and provides the
- * new one, and the column keeps its reads and readers. `ids` maps each old
- * `columnId` to the new one, which the old expressions are read with. A
- * rename that this does not model leaves its table out (`excluded`): one
- * whose old name is still a column after the plan or whose new name was one
- * before it, a name in two renames of the table, a name with a `.`
- * (ClickHouse renames nested columns differently), or a keyword or literal
- * word (in any case: ClickHouse 26.3 rewrites a read of a column renamed to
- * `true` as the literal `true`, and one renamed to `not` as the operator).
- */
+/** RENAME COLUMN rewrites the expressions that read the column, but ClickHouse 26.3 turns a read of one renamed to `true` or `not` into the literal or operator, and renames nested columns differently. */
 function renamedColumns(
   renames: readonly ColumnRename[],
   definitions: ColumnStatementDefinitions
@@ -331,18 +260,12 @@ function renamedColumns(
   return { ids, excluded }
 }
 
-/** `graph` (`columnId` → the `columnId`s it reads) with the columns `ids` renames under their new names. */
 function renamedGraph(graph: Map<string, Set<string>>, ids: ReadonlyMap<string, string>): Map<string, Set<string>> {
   if (ids.size === 0) return graph
   const name = (column: string) => ids.get(column) ?? column
   return new Map([...graph].map(([column, reads]) => [name(column), new Set([...reads].map(name))]))
 }
 
-/**
- * The order `orderByDependencies` gives `prerequisites` whose cycles are
- * `groups`: the ready group whose first statement comes first runs next,
- * its members in key order. A heap of ready groups keeps it near linear.
- */
 function groupOrder(prerequisites: number[][], groups: number[][], groupOf: number[]): number[] {
   const remaining = groups.map(() => 0)
   const dependents = prerequisites.map((): number[] => [])
@@ -373,23 +296,7 @@ function groupOrder(prerequisites: number[][], groups: number[][], groupOf: numb
   return order
 }
 
-/**
- * The edges that make each statement of `scheduled` that would close a
- * cycle wait for a breaker (#775), or none when that fails. `cycleReleases`
- * adds an edge only when one MODIFY must break the cycle in every order.
- * When several could, or the cycle closes through two new expressions, this
- * sorts `scheduled` (whole groups of connected statements) like
- * `orderByDependencies` while replaying the `replayed` ones: the ready group
- * with the lowest key order runs next, a group being one statement or the
- * members of a cycle among the prerequisites, in key order. A statement that
- * would close a cycle makes its group wait for the breaker with the lowest
- * key order: a later statement of a column on the cycle whose change removes
- * a read on it, and the group's statements are replayed back. A breaker that
- * already waits for the statement is skipped, so the edges never form a new
- * cycle. The groups before it keep their places, so this is the order that
- * adding the edge and sorting again would give. With no breaker, or when
- * the replay runs out of work, it returns none.
- */
+/** A breaker that already waits for the statement is skipped, so the edges never form a new cycle. */
 function breakClosedCycles(
   scheduled: number[],
   replayed: ReadonlySet<number>,
@@ -403,7 +310,6 @@ function breakClosedCycles(
 ): Array<[number, number]> | undefined {
   const added: Array<[number, number]> = []
   const extra = new Map<number, number[]>()
-  // The statements that change each column's expression, in key order.
   const changing = new Map<string, number[]>()
   for (const index of scheduled) {
     const column = columns[index]
@@ -412,7 +318,6 @@ function breakClosedCycles(
     if (list === undefined) changing.set(column, [index])
     else list.push(index)
   }
-  // A group runs once every prerequisite of its members outside it has run.
   const remaining = new Map<number, number>()
   const dependents = new Map<number, number[]>()
   const wait = (index: number, other: number) => {
@@ -429,7 +334,6 @@ function breakClosedCycles(
     for (const other of prerequisites[index] ?? []) wait(index, other)
   }
   const placed = new Set<number>()
-  // Ready groups by their first statement, which is unique to each group.
   const groupAt = new Map([...ownGroups].map((group) => [groups[group]?.[0] ?? 0, group]))
   const ready = [...ownGroups]
     .filter((group) => (remaining.get(group) ?? 0) === 0)
@@ -439,7 +343,6 @@ function breakClosedCycles(
   for (let first = heapPop(ready); first !== undefined; first = heapPop(ready)) {
     const group = groupAt.get(first) ?? 0
     const members = groups[group] ?? []
-    // A group is looked at again each time a breaker blocks it.
     if (!replay.spend(members.length)) return undefined
     const undo: Array<[string, readonly string[] | undefined]> = []
     let blocked = false
@@ -479,7 +382,6 @@ function breakClosedCycles(
         break
       }
       undo.push([column, replay.reads(column)])
-      // A DROP removes its column; a change sets its reads.
       if (statements[target]?.type === 'alter_table_drop_column') replay.assign(column, undefined)
       if (change !== undefined) replay.assign(column, change)
       if (replay.exhausted()) return undefined
@@ -499,29 +401,15 @@ function breakClosedCycles(
   return added
 }
 
-/** The statement graph `waitsFor` searches. */
 interface WaitGraph {
   prerequisites: number[][]
   extra: ReadonlyMap<number, number[]>
-  /** The statements that wait for each one, across groups (`extra` included). */
   dependents: ReadonlyMap<number, number[]>
   groups: number[][]
   groupOf: number[]
 }
 
-/**
- * Whether statement `from` runs after statement `target` through
- * `prerequisites` and `extra`, or undefined when `replay` runs out of work.
- * A `placed` statement has run, so it does not wait for `target`, which has
- * not. `target` is ready to run, so every statement that waits for it is
- * still to run. The search runs from both ends, widening the smaller
- * frontier (in turns on a tie): down the prerequisites of `from`, and up
- * the statements that wait for `target`, where the members of a group wait
- * for each other. Many breakers can wait for one long chain of statements
- * that does not reach `target`; the other end then stops it early. Each
- * prerequisite, dependent or group member it looks at uses one unit of the
- * replay's work.
- */
+/** Searches from both ends: many breakers can wait for one long chain that never reaches `target`. */
 function waitsFor(
   graph: WaitGraph,
   from: number,
@@ -572,7 +460,6 @@ function waitsFor(
   return false
 }
 
-/** Statement index → a statement it is connected to through `prerequisites`, the same for all of them. */
 function connectedStatements(prerequisites: number[][]): number[] {
   const parent = prerequisites.map((_, index) => index)
   const find = (index: number): number => {
@@ -595,11 +482,6 @@ function connectedStatements(prerequisites: number[][]): number[] {
   return parent.map((_, index) => find(index))
 }
 
-/**
- * The `tableId` of each statement: its column's table (`statementColumns`),
- * the table of a TTL or sampling statement or of a RENAME COLUMN in `renames`, or
- * none when no single table owns its key.
- */
 function statementTables(
   statements: MigrationOperation[],
   columns: ReadonlyArray<StatementColumn | undefined>,
@@ -618,7 +500,6 @@ function statementTables(
   return statements.map((op, index) => columns[index]?.table ?? owners.get(op.key))
 }
 
-/** The column a statement changes, as it was and as it will be. */
 interface StatementColumn {
   id: string
   table: string
@@ -626,19 +507,11 @@ interface StatementColumn {
   after?: ColumnDefinition
 }
 
-/**
- * The column (`columnId`) of each ADD, MODIFY and DROP COLUMN statement. A
- * key can name the columns of two tables (table `t:column:x` and column
- * `x:column:a` of `t` give the same key); the statement then belongs to the
- * one whose column it changes: added, dropped or changed. When that is
- * still more than one, the tables are `ambiguous` and the repair leaves
- * them out.
- */
+/** Keys of two tables can be the same (see `columnObjectId`); a statement that still fits both leaves them `ambiguous`. */
 function statementColumns(
   statements: MigrationOperation[],
   definitions: ColumnStatementDefinitions
 ): { of: Array<StatementColumn | undefined>; ambiguous: Set<string> } {
-  // Only the keys of the statements matter.
   const keys = new Set(statements.map((op) => op.key))
   const byKey = new Map<string, StatementColumn | StatementColumn[]>()
   const record = (defs: SchemaDefinition[], side: 'before' | 'after') => {
@@ -672,7 +545,6 @@ function statementColumns(
       return undefined
     }
     const found = byKey.get(op.key)
-    // A key that names one column is that column's.
     if (found === undefined || !Array.isArray(found)) return found
     const matching = found.filter(({ before, after }) => {
       if (type === 'alter_table_add_column') return before === undefined && after !== undefined
@@ -686,14 +558,6 @@ function statementColumns(
   return { of, ambiguous }
 }
 
-/**
- * Statement index → the plain reads (`columnId`s) its column's expression
- * has after it runs, for the statements that set an expression: an ADD, a
- * column's last MODIFY (which sets the new expression or keeps none), and
- * the REMOVE DEFAULT, MATERIALIZED or ALIAS that runs first when the new
- * column has no expression (`renderAlterRemoveColumnExpression`). The other
- * statements (REMOVE COMMENT, REMOVE CODEC) keep it.
- */
 function replayChanges(
   statements: MigrationOperation[],
   columns: ReadonlyArray<StatementColumn | undefined>,
@@ -714,56 +578,25 @@ function replayChanges(
   return changes
 }
 
-/** The reads of every column's expression while a plan runs, starting from the old expressions. */
 interface DefaultReplay {
-  /** The columns `column` reads, in code point order. */
   reads: (column: string) => readonly string[] | undefined
-  /**
-   * The cycle through `column` that giving it `reads` would close, or none
-   * (no columns). It changes nothing. It returns undefined when the replay
-   * has used up its work.
-   */
+  /** Has no columns when no cycle closes; undefined once the work has run out. */
   closedCycle: (column: string, reads: ReadonlySet<string>) => ClosedCycle | undefined
-  /** Gives `column` the `reads` (none removes it); they must close no cycle. */
   assign: (column: string, reads: Iterable<string> | undefined) => void
-  /** Uses `units` (one by default) of work; false once the work has run out. */
+  /** False once the work has run out. */
   spend: (units?: number) => boolean
-  /** Whether the work has run out. */
   exhausted: () => boolean
-  /** The units of work used so far. */
   used: () => number
 }
 
-/**
- * A cycle `closedCycle` found. `columns` holds `column` and every column on
- * the cycle that a statement changes, among others; it leaves out the links
- * of a chain of unchanged columns that each read one column.
- */
 interface ClosedCycle {
   columns: readonly string[]
-  /** Whether a read of a column of `columns` (other than `column`) is on the cycle. */
   has: (read: string) => boolean
 }
 
 const NO_CYCLE: ClosedCycle = { columns: [], has: () => false }
 
-/**
- * The replay of one table, from its `initial` (old) expressions. Its state
- * never holds a cycle, so a new read Y of column X closes one exactly when
- * Y reaches X. That search runs from both ends at once, widening the smaller
- * frontier (in turns on a tie), so it stops early when either side runs
- * out. Columns are numbered in the order the replay first meets them (each
- * set in code point order); reads are kept in that order and readers in the
- * order they were added, so every search does the same work in both ports.
- * Each read a search, an update or a copy looks at uses one unit of the
- * `budget`.
- *
- * Only the `changed` columns are assigned new reads; the others keep their
- * old reads. A walk down the reads skips a chain of unchanged columns that
- * each read one column (`land`) and remembers where it ends, which never
- * changes. Many cycles can run through one long chain (#829); each cycle
- * then costs the columns around the chain, not its length.
- */
+/** The state never holds a cycle, so a new read Y of column X closes one exactly when Y reaches X. */
 function defaultReplay(
   initial: ReadonlyArray<[string, ReadonlySet<string>]>,
   budget: number,
@@ -774,9 +607,7 @@ function defaultReplay(
   const reads: Array<number[] | undefined> = []
   const readers: Array<Set<number>> = []
   const fixed: boolean[] = []
-  // Where a walk that reads a column lands (`land`), or -1 until it is known.
   const landing: number[] = []
-  // Marks with an epoch per search, instead of a set per search.
   const down: number[] = []
   const up: number[] = []
   const seen: number[] = []
@@ -800,7 +631,6 @@ function defaultReplay(
     inside.push(0)
     return id
   }
-  // Every read a step looks at uses one unit of the budget.
   const assignNumbers = (column: number, next: number[] | undefined) => {
     const old = reads[column] ?? []
     left -= old.length
@@ -808,7 +638,7 @@ function defaultReplay(
     reads[column] = next
     for (const read of next ?? []) readers[read]?.add(column)
   }
-  // Columns are numbered in code point order within each set, so both ports number them alike.
+  // Code point order within each set, so chkit-py numbers the columns alike.
   const numbered = (columns: Iterable<string>) => {
     const sorted = [...columns].sort(compareCodePoints)
     left -= sorted.length
@@ -819,12 +649,7 @@ function defaultReplay(
     assignNumbers(id, next === undefined ? undefined : numbered(next))
   }
   for (const [column, columnReads] of initial) assign(column, columnReads)
-  // The column a walk that reads `column` lands on: `column` itself, or,
-  // when no statement changes it and it reads one column, where that read
-  // lands. Those reads never change, so the answer is kept. Each link it
-  // follows the first time uses one unit; the caller checks the budget. A
-  // cycle among those reads (an old schema ClickHouse refuses) uses up the
-  // work, so the table keeps its sorted order.
+  // The skipped columns' reads never change, so a landing stays valid. A cycle among them uses up the work.
   const land = (column: number): number => {
     const path: number[] = []
     let at = column
@@ -852,7 +677,6 @@ function defaultReplay(
     for (const link of path) landing[link] = at
     return at
   }
-  // Whether `from` reaches `to` through reads, or undefined when the work runs out.
   const reaches = (from: number, to: number): boolean | undefined => {
     epoch += 1
     down[from] = epoch
@@ -861,7 +685,6 @@ function defaultReplay(
     let upFront = [to]
     let widenDown = false
     while (downFront.length > 0 && upFront.length > 0) {
-      // The smaller frontier widens; on a tie, the sides take turns.
       widenDown = downFront.length === upFront.length ? !widenDown : downFront.length < upFront.length
       const front: number[] = []
       if (widenDown) {
@@ -921,11 +744,7 @@ function defaultReplay(
           inside[target] = mark
           columns.push(column)
         }
-        // The columns this read reaches (`seen`), walked depth first; one is
-        // on the cycle (`inside`) when one of its reads lands on the cycle.
-        // A column still on the walk is marked `-mark`: meeting it again means
-        // the state holds a cycle (an old schema ClickHouse refuses), so the
-        // table keeps its sorted order.
+        // Meeting a column marked `-mark` again means the old schema has a cycle, which ClickHouse refuses.
         const start = land(read)
         if (left < 0) return undefined
         if (seen[start] === mark) continue
@@ -967,7 +786,6 @@ function defaultReplay(
       }
       return {
         columns,
-        // A read of a column on the cycle is on it when it lands on the cycle.
         has: (read) => {
           const id = number.get(read)
           return id !== undefined && inside[land(id)] === mark
@@ -984,13 +802,6 @@ function defaultReplay(
   }
 }
 
-/**
- * The columns that may lie on a cycle of the union of one table's `graphs`:
- * what is left after removing, again and again, the columns that read
- * nothing or that nothing reads among the columns left. With no cycle
- * nothing is left, so a table whose old and new reads form no cycle is not
- * replayed at all. A read in both graphs counts twice, on both ends.
- */
 function cycleCandidates(graphs: ReadonlyArray<ReadonlyMap<string, ReadonlySet<string>>>): Set<string> {
   const out = new Map<string, string[]>()
   const into = new Map<string, string[]>()

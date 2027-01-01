@@ -25,28 +25,13 @@ export type PrimitiveColumnType =
   | 'DateTime'
   | 'DateTime64'
 
-/**
- * General-purpose compression codecs (`LZ4`, `LZ4HC`, `ZSTD`, and `Default`,
- * the server's default compression). A chain holds at most one, and only
- * encryption codecs (raw) may follow it. `NONE` stores data uncompressed and
- * must be the only codec of its column.
- * Levels: LZ4HC any integer (default 9; below 1 means 9), ZSTD at most 22
- * (default 1; negative levels are faster). `windowLog` (10–31) sets the ZSTD
- * long-range window.
- */
+/** Level defaults to 9 for LZ4HC and 1 for ZSTD (at most 22; negative is faster). `windowLog` is 10–31. */
 export type GeneralColumnCodec =
   | { kind: 'NONE' | 'LZ4' | 'Default' }
   | { kind: 'LZ4HC'; level?: number }
   | { kind: 'ZSTD'; level?: number; windowLog?: number }
 
-/**
- * Codecs placed before the general codec, or used without one. `Delta` and
- * `GCD` only transform the data and need a compression codec in the chain.
- * `DoubleDelta`, `Gorilla`, `T64`, `FPC` and `ALP` compress by themselves.
- * Without `size`, `Delta` and `Gorilla` are rendered bare and ClickHouse uses
- * the byte width of the column's values (`Delta(8)` on UInt64). `ALP` is
- * experimental: ClickHouse needs `allow_experimental_codecs = 1` for it.
- */
+/** `Delta` and `GCD` need a compression codec in the chain; `ALP` needs `allow_experimental_codecs = 1`. `size` defaults to the byte width of the column's values. */
 export type PreprocessingColumnCodec =
   | { kind: 'Delta' | 'Gorilla'; size?: 1 | 2 | 4 | 8 }
   | {
@@ -59,11 +44,7 @@ export type PreprocessingColumnCodec =
   /** `level` 1–28 (default 12). ClickHouse retains `floatSize` only in verbatim chains. */
   | { kind: 'FPC'; level?: number; floatSize?: 4 | 8 }
 
-/**
- * Escape hatch — passes the raw expression through unchanged. Useful for
- * codecs we haven't typed (encryption codecs, new CH versions). Atoms that
- * parse as typed codecs are validated and compared like them.
- */
+/** Rendered unchanged, e.g. for encryption codecs. */
 export interface RawColumnCodec {
   kind: 'raw'
   expression: string
@@ -71,24 +52,16 @@ export interface RawColumnCodec {
 
 export type ColumnCodec = GeneralColumnCodec | PreprocessingColumnCodec | RawColumnCodec
 
-/** Single codec or a chain (preprocessors and compression codecs, then at most one general codec). */
+/** A chain holds at most one general codec, and only encryption codecs may follow it. */
 export type ColumnCodecSpec = ColumnCodec | ColumnCodec[]
 
 export type ColumnDefaultKind = 'DEFAULT' | 'MATERIALIZED' | 'ALIAS' | 'EPHEMERAL'
 
-/**
- * Raw ClickHouse SQL, rendered unquoted (trimmed, with SQL comments removed)
- * where chkit would otherwise render a literal: a column
- * `default: { expression: 'now64(3)' }` renders `DEFAULT now64(3)`.
- */
+/** SQL rendered unquoted, without its comments. */
 export interface SQLExpression {
   expression: string
 }
 
-/**
- * A column default: a literal (strings are single-quoted, numbers and booleans
- * render as written) or a {@link SQLExpression} rendered as SQL.
- */
 export type ColumnDefaultValue = string | number | boolean | SQLExpression
 
 export interface ColumnDefinition {
@@ -96,34 +69,13 @@ export interface ColumnDefinition {
   type: PrimitiveColumnType | string
   renamedFrom?: string
   nullable?: boolean
-  /**
-   * Value of the column's `defaultKind` clause (`DEFAULT` unless set).
-   * - `'pending'` → `DEFAULT 'pending'` (a string is always a literal)
-   * - `0` / `false` → `DEFAULT 0` / `DEFAULT false`
-   * - `{ expression: 'now64(3)' }` → `DEFAULT now64(3)` (SQL; comments are
-   *   dropped when rendered)
-   *
-   * `'fn:now64(3)'` is the legacy spelling of `{ expression: 'now64(3)' }`;
-   * snapshots store both as the `fn:` string. `generate` rejects a plain string
-   * that starts with a function call as the `DEFAULT` of a column that cannot
-   * hold a string (`column_default_looks_like_expression`), and any plain
-   * string on a `MATERIALIZED` or `ALIAS` column (`column_expression_requires_fn`).
-   */
+  /** A string is always a literal; write SQL as `{ expression: 'now64(3)' }`. `'fn:now64(3)'` is the legacy spelling. */
   default?: ColumnDefaultValue
-  /**
-   * How ClickHouse uses `default`: `DEFAULT` (the implicit kind),
-   * `MATERIALIZED`, `ALIAS`, or `EPHEMERAL`. The literal and `{ expression }`
-   * forms of `default` work for every kind:
-   * `{ defaultKind: 'MATERIALIZED', default: { expression: 'toDate(ts)' } }`
-   * renders `MATERIALIZED toDate(ts)`.
-   */
+  /** Defaults to `DEFAULT`. */
   defaultKind?: ColumnDefaultKind
   comment?: string
   codec?: ColumnCodecSpec
-  /**
-   * Expiry of single values: after it, a merge resets the value to the column's
-   * default and keeps the row. `'ts + INTERVAL 1 DAY'` renders `TTL ts + INTERVAL 1 DAY`.
-   */
+  /** After it, a merge resets the value to the column's default and keeps the row, e.g. `'ts + INTERVAL 1 DAY'`. */
   ttl?: string
 }
 
@@ -133,14 +85,13 @@ interface SkipIndexBase {
   granularity: number
 }
 
-/** Full-text index. ClickHouse ignores granularity and uses one index per part. */
+/** ClickHouse ignores granularity and uses one index per part. */
 export interface TextSkipIndex extends Omit<SkipIndexBase, 'granularity'> {
   type: 'text'
   /** SQL tokenizer, e.g. splitByNonAlpha or splitByString(['  ', ';']). */
   tokenizer: string
   granularity?: number
   preprocessor?: string
-  /** Requires a ClickHouse version that supports postprocessing. */
   postprocessor?: string
   supportPhraseSearch?: boolean
   dictionaryBlockSize?: number
@@ -149,14 +100,7 @@ export interface TextSkipIndex extends Omit<SkipIndexBase, 'granularity'> {
   postingListCodec?: 'none' | 'bitpacking'
 }
 
-/**
- * Vector similarity (approximate nearest neighbour) index, rendered as
- * `vector_similarity(method, distanceFunction[, dimensions][, quantization,
- * hnswMaxConnectionsPerLayer, hnswCandidateListSizeForConstruction])`.
- * `dimensions` is required from ClickHouse 25.4 and rejected before it; the
- * three tuning fields are positional, so set all of them or none. Granularity
- * defaults to 100000000 (one index per part), as ClickHouse recommends.
- */
+/** `dimensions` is required from ClickHouse 25.4 and rejected before it. Set all three tuning fields or none. Granularity defaults to 100000000 (one index per part). */
 export interface VectorSimilaritySkipIndex extends Omit<SkipIndexBase, 'granularity'> {
   type: 'vector_similarity'
   method: 'hnsw'
@@ -170,32 +114,13 @@ export interface VectorSimilaritySkipIndex extends Omit<SkipIndexBase, 'granular
   granularity?: number
 }
 
-/**
- * Escape hatch for a skip index type chkit has no structured form for, such as
- * `sparse_grams(3, 100, 512, 1, 3, 0)`: `rawType` is rendered verbatim after
- * `TYPE`. `chkit pull` emits it for any type (or argument list) it cannot
- * express structurally, so nothing is lost on a round trip.
- */
+/** `rawType` is rendered verbatim after `TYPE`, e.g. `sparse_grams(3, 100, 512, 1, 3, 0)`. */
 export interface RawSkipIndex extends SkipIndexBase {
   type: 'raw'
   rawType: string
 }
 
-/**
- * Skip index with structured, discriminated args per type. Arg signatures
- * come from ClickHouse MergeTree docs:
- * - `minmax` — no args
- * - `set(max_rows)` — required int, 0 = store all unique values
- * - `bloom_filter([false_positive_rate])` — optional float, default 0.025
- * - `tokenbf_v1(size_bytes, n_hash, seed)` — 3 required ints
- * - `ngrambf_v1(n, size_bytes, n_hash, seed)` — 4 required ints
- * - `text(tokenizer = ..., ...)` — named parameters, automatic granularity
- * - `vector_similarity(...)` — see {@link VectorSimilaritySkipIndex}
- * - anything else — `type: 'raw'`, see {@link RawSkipIndex}
- *
- * ClickHouse 26+ requires `set(0)` not bare `set`; `maxRows` is required
- * so this is encoded naturally.
- */
+/** `maxRows: 0` stores all unique values; `falsePositiveRate` defaults to 0.025. */
 export type SkipIndexDefinition = TextSkipIndex | VectorSimilaritySkipIndex | RawSkipIndex | SkipIndexBase &
   (
     | { type: 'minmax' }
@@ -221,27 +146,17 @@ export interface SelectProjectionDefinition {
   query: string
 }
 
-/**
- * An index-only projection (`PROJECTION p INDEX (a, b) TYPE basic`) has no
- * SELECT body: it only reorders parts to prune on a secondary key. ClickHouse
- * currently accepts `basic` as the only index type, but `type` stays a string
- * so new types work without a DSL change.
- */
+/** `basic` is the only `type` ClickHouse accepts so far. */
 export interface IndexProjectionDefinition {
   name: string
-  /** Expression list, e.g. `receiver, sender`. Parenthesized on render. */
+  /** Expression list, e.g. `receiver, sender`. */
   index: string
   type: string
 }
 
 export type ProjectionDefinition = SelectProjectionDefinition | IndexProjectionDefinition
 
-/**
- * A table constraint. `check` renders `CONSTRAINT name CHECK expr`: ClickHouse
- * rejects INSERTs whose rows fail it, but does not validate existing rows when
- * the constraint is added. `assume` renders `CONSTRAINT name ASSUME expr`: never
- * validated, used by the optimizer (`optimize_using_constraints`) as a fact.
- */
+/** ClickHouse enforces `check` only for new rows. It never validates `assume`, which the optimizer takes as a fact. */
 export type TableConstraintDefinition =
   | { name: string; check: string; assume?: never }
   | { name: string; assume: string; check?: never }
@@ -288,22 +203,15 @@ export interface TableDefinition {
   constraints?: TableConstraintDefinition[]
   comment?: string
   plugins?: TablePlugins
-  /**
-   * Set by `chkit generate --cutover` with `--cutover-old keep` on the table
-   * that keeps the pre-cutover rows (`<table>_previous`). Only the snapshot
-   * carries it: `generate` keeps planning the table as declared until
-   * `--drop-retained` removes it, so it never reads as a pending drop.
-   */
+  /** Only in the snapshot, set by `--cutover-old keep`: `generate` does not plan a drop of the table until `--drop-retained`. */
   retainedBy?: { cutover: string }
 }
 
-/** A column as `table()` takes it: its type is a type string or a `t` type. */
 export interface ColumnInput extends Omit<ColumnDefinition, 'type' | 'ttl'> {
   type: ColumnDefinition['type'] | z.ZodType
   ttl?: string | SQLFragment
 }
 
-/** A table from `table()`. */
 export interface TableColumns<C extends ColumnInput = ColumnInput> {
   /** The `t` type a column was declared with: `p('city', events.column('city'))`. */
   column<const N extends TypedColumnName<C>>(name: N): Extract<C, { name: N }>['type']
@@ -319,14 +227,13 @@ export type InferredTableInput = (Omit<TableInput, 'columns'> | Omit<KeylessTabl
   columns: 'infer'
 }
 
-/** Omitted primary keys inherit ORDER BY, matching ClickHouse MergeTree semantics. */
+/** An omitted `primaryKey` inherits ORDER BY. */
 export type TableInput<C extends ColumnInput = ColumnInput> = Omit<TableFields, 'kind' | 'sampleBy' | 'primaryKey' | 'retainedBy' | 'columns'> & {
   columns: C[]
   sampleBy?: string | SQLFragment
   primaryKey?: string[]
 }
 
-/** Kafka queues do not have MergeTree sorting/storage clauses. */
 export type KafkaTableInput<C extends ColumnInput = ColumnInput> = Omit<TableFields,
   'kind' | 'retainedBy' | 'columns' | 'engine' | 'primaryKey' | 'orderBy' | 'sampleBy' | 'partitionBy' | 'uniqueKey' | 'ttl' | 'indexes' | 'projections' | 'constraints'
 > & {
@@ -343,11 +250,7 @@ export type KafkaTableInput<C extends ColumnInput = ColumnInput> = Omit<TableFie
   constraints?: never
 }
 
-/**
- * Common engines without sort order. ClickHouse rejects PARTITION BY, PRIMARY
- * KEY and ORDER BY on them, so their tables need no keys. Other engines without
- * sort order still validate through `TableInput` with `orderBy: []`.
- */
+/** Other engines without sort order go through `TableInput` with `orderBy: []`. */
 export type KeylessTableEngine =
   | `Distributed(${string})`
   | `Merge(${string})`
@@ -360,7 +263,6 @@ export type KeylessTableEngine =
   | 'Set' | `Set(${string})`
   | `Join(${string})`
 
-/** A table on a `KeylessTableEngine`, e.g. a Distributed table over a local table. */
 export type KeylessTableInput<C extends ColumnInput = ColumnInput> = Omit<TableFields,
   'kind' | 'retainedBy' | 'columns' | 'engine' | 'primaryKey' | 'orderBy' | 'sampleBy' | 'partitionBy'
 > & {
@@ -411,12 +313,12 @@ export interface MaterializedViewDefinition extends ViewSecurity {
 export interface DictionaryAttribute {
   name: string
   type: PrimitiveColumnType | string
-  /** DEFAULT / null_value for missing keys. A literal: ClickHouse accepts no expression here. */
+  /** A literal: ClickHouse accepts no expression here. */
   default?: string | number | boolean
-  /** EXPRESSION — computed from source columns. Mutually exclusive with default. */
+  /** Mutually exclusive with default. */
   expression?: string
   hierarchical?: boolean
-  /** Enables bidirectional parent/child lookups. Only valid alongside hierarchical. */
+  /** Only valid alongside hierarchical. */
   bidirectional?: boolean
   injective?: boolean
   isObjectId?: boolean
@@ -436,9 +338,8 @@ export interface DictionaryDefinition {
   layout: string
   /** Raw LIFETIME(...) body, e.g. `300` / `MIN 300 MAX 360`. */
   lifetime: string
-  /** RANGE(MIN ... MAX ...) — required by RANGE_HASHED / COMPLEX_KEY_RANGE_HASHED layouts. */
+  /** Required by RANGE_HASHED / COMPLEX_KEY_RANGE_HASHED layouts. */
   range?: { min: string; max: string }
-  /** Raw SETTINGS(...) key/value pairs. */
   settings?: Record<string, string | number>
   comment?: string
 }
@@ -454,12 +355,7 @@ export interface ChxCheckConfig {
   failOnPending?: boolean
   failOnChecksumMismatch?: boolean
   failOnDrift?: boolean
-  /**
-   * Treat objects that exist in ClickHouse but are not in your schema
-   * (`extra_object`) as drift. Defaults to `false` so chkit coexists with
-   * unmanaged tables on a shared database — only opt in when chkit is expected
-   * to own the entire database.
-   */
+  /** Treats objects that are not in your schema as drift. Defaults to `false`; enable it only when chkit owns the entire database. */
   failOnExtraObjects?: boolean
   /** Try every view and materialized view in the schema against the live server. Defaults to `true`. */
   failOnBrokenViews?: boolean
@@ -475,21 +371,9 @@ export interface ChxUserClickHouseConfig {
   password?: string
   database?: string
   secure?: boolean
-  /**
-   * Cluster name for self-managed multi-node clusters. When set, chkit emits
-   * `ON CLUSTER <name>` on generated DDL and stores its migration journal in a
-   * replicated engine. Leave unset for single-node, ClickHouse Cloud, or
-   * ObsessionDB (SharedMergeTree auto-replicates — `ON CLUSTER` is unnecessary).
-   * Accepts an identifier (e.g. `"my_cluster"`) or a macro (e.g. `"{cluster}"`).
-   */
+  /** Adds `ON CLUSTER` to DDL: a name or a macro such as `{cluster}`. Leave unset for single-node, ClickHouse Cloud or ObsessionDB. */
   cluster?: string
-  /**
-   * The server's MergeTree `index_granularity` default (its
-   * `<merge_tree><index_granularity>` setting): the value chkit assumes for a
-   * MergeTree table that does not declare `index_granularity`. Defaults to
-   * 8192, ClickHouse's default. `drift`, `check`, `migrate` and `pull` stop
-   * when the server reports another value.
-   */
+  /** The server's own `index_granularity` default. Defaults to 8192; `drift`, `check`, `migrate` and `pull` stop when the server reports another value. */
   indexGranularity?: number
 }
 
@@ -517,16 +401,9 @@ export interface ChxInlinePluginRegistration<
 export type ChxPluginRegistration = ChxInlinePluginRegistration<unknown, object>
 
 export interface ChxUserConfig {
-  /**
-   * Glob patterns for schema files. Mutually exclusive with `entry`.
-   */
+  /** Glob patterns. Mutually exclusive with `entry`. */
   schema?: string | string[]
-  /**
-   * Single project entry module. It is imported once: exported schema
-   * definitions are collected from it, and exported plugin-domain definitions
-   * (for example ingestion pipelines) are collected by their plugins. Mutually
-   * exclusive with `schema`.
-   */
+  /** Single module that exports the schema and plugin definitions. Mutually exclusive with `schema`. */
   entry?: string
   outDir?: string
   migrationsDir?: string
@@ -603,7 +480,6 @@ export type MigrationOperationType =
   | 'create_dictionary'
   | 'drop_dictionary'
   | 'rename_dictionary'
-  // Zero-downtime cutover of a structural table change (`generate --cutover`).
   | 'exchange_tables'
   | 'cutover_validate'
   | 'cutover_wait_for_inserts'
@@ -614,11 +490,7 @@ export type MigrationOperationType =
   | 'cutover_reconcile'
   | 'cutover_attach'
 
-/**
- * How `migrate` runs a statement: `async` submits it and polls its query id
- * (long data loads); `barrier` reads the running INSERT query ids once and
- * waits until none of them is still running. Unset means synchronous.
- */
+/** `async` submits the statement and polls its query id; `barrier` waits until the INSERTs running at its start have finished. Unset means synchronous. */
 export type MigrationOperationMode = 'async' | 'barrier'
 
 export interface MigrationOperation {
@@ -628,11 +500,7 @@ export interface MigrationOperation {
   sql: string
   warning?: string
   mode?: MigrationOperationMode
-  /**
-   * One line of SQL that `migrate` runs before it attempts the statement again
-   * after an earlier attempt failed or was interrupted. A guard that throws
-   * stops the retry, e.g. before an `EXCHANGE TABLES` that may already have run.
-   */
+  /** One line of SQL that `migrate` runs before it retries the statement; a guard that throws stops the retry. */
   beforeRetry?: string
 }
 

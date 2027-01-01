@@ -10,9 +10,7 @@ import { stripWrappingParens } from './sql-scan.js'
 import { isSyntheticEphemeralDefault, normalizeEngine, sqlExpressionFingerprint } from './sql-normalizer.js'
 import { validateDefinitions } from './validate.js'
 
-// TS trims with String.prototype.trim and matches with JS \s, which skip
-// \x1c-\x1f and \x85 (NEL) but take \ufeff (BOM). chkit-py's
-// test_js_whitespace.py asserts the same (#637).
+// JS whitespace excludes \x1c-\x1f and \x85 (NEL) but includes \ufeff (BOM). chkit-py's test_js_whitespace.py asserts the same.
 const BOM = '\ufeff'
 const NEL = '\x85'
 const FS = '\x1c'

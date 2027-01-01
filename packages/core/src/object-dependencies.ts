@@ -4,7 +4,7 @@ import { engineName } from './engine.js'
 import type { DictionaryDefinition, SchemaDefinition, TableDefinition } from './model.js'
 import { identifierName, isTrivia, stringLiteralValue, tokenizeSQL, type SQLToken } from './sql-lexer.js'
 
-/** Definition key → keys of the other definitions in the same set it references. */
+/** Definition key → keys of the definitions it references. */
 export type DependencyGraph = ReadonlyMap<string, ReadonlySet<string>>
 
 interface ObjectReference {
@@ -18,43 +18,24 @@ interface LoadSources {
   conservative: boolean
 }
 
-/** One parenthesis or bracket level of a SQL text; the whole text is the outermost level. */
 interface QueryScope {
-  /** The level holds a query, so `FROM`/`JOIN` name tables here. */
   query: boolean
-  /** What a comma adds here: a table in a FROM list, a column after `USING a` or ARRAY JOIN. */
   commaAdds?: 'table' | 'column'
-  /** CTE names declared by this level's WITH list so far. */
   cteNames: Set<string>
-  /** Literal aliases (`WITH (1, 2) AS ids`) declared by this level's WITH list so far. */
   literalAliases: Set<string>
-  /** The first token of the WITH entry being read. */
   entryAt?: number
-  /** Inside `position(`, before its first `IN` or comma. */
   position?: boolean
-  /** This level's WITH list, from `WITH` to its SELECT. */
   withList: 'none' | 'open' | 'recursive'
-  /** A CTE whose body opens at token `bodyAt`; its name is declared when that body closes. */
   pendingCte?: { name: string; bodyAt: number }
-  /** On a CTE body: the name the enclosing level declares when this body closes. */
   declaresOnClose?: string
 }
 
-// Functions whose first argument names a dictionary or Join table, plus the
-// dictionary() table function.
 const OBJECT_NAME_FUNCTION = /^(dictGet\w*|dictHas|dictIsIn|joinGet|joinGetOrNull|dictionary)$/i
-// Table functions that find their tables by name or pattern.
 const INDIRECT_TABLE_FUNCTION = /^(merge|cluster(AllReplicas)?|remote(Secure)?)$/i
-// `WITH TOTALS`, `WITH ROLLUP`, `WITH CUBE`, `WITH FILL` and `WITH TIES` are
-// modifiers, not the start of a WITH list.
 const WITH_MODIFIER = /^(totals|rollup|cube|fill|ties)$/i
-// The words a WITH list can follow, besides `(` and the start of the query.
 const BEFORE_WITH_LIST = /^(\(|union|except|intersect|all|distinct)$/i
-// After these words comes an operand or a name, never a clause.
 const BEFORE_NAME = /^(as|from|join|using|on|and|or|not|in|is|like|ilike|between|case|when|then|else|div|mod)$/
-// The clauses after a FROM list that can hold commas, matched on three words.
-// ClickHouse accepts most keywords as names (`app.settings`, `t AS group`), and
-// missing a bare table is worse than reading one too many, so doubt keeps the list open.
+// ClickHouse accepts most keywords as names, and missing a bare table is worse than reading one too many, so doubt keeps the FROM list open.
 const AFTER_FROM_LIST = /^(select (?![.,=)]? )|(group|order) by |settings .* =$|window .* as$|limit [\d({-]|(union|except|intersect) (all|distinct|select|with|from|\() )/
 // `USING a, b`, not `USING (a, b)`.
 const USING_COLUMN = /^using [\w`"]/
@@ -71,11 +52,7 @@ function overlayMatches(sources: string[], snapshot: SchemaDefinition[]): Map<st
   return matches
 }
 
-/**
- * Edges from every definition to the definitions it reads, restricted to the
- * given set. Expects canonical definitions (`canonicalizeDefinitions`).
- * `renamed` maps names from before a rename to the renamed definitions' keys.
- */
+/** Expects canonical definitions (`canonicalizeDefinitions`). */
 export function buildDependencyGraph(
   next: SchemaDefinition[],
   purpose: 'order' | 'validate' = 'order',
@@ -126,12 +103,7 @@ export function buildDependencyGraph(
   return graph
 }
 
-/**
- * Stable topological order. Items whose prerequisites are all placed keep their
- * input order; an item moves behind every prerequisite found in `items`.
- * Members of a dependency cycle stay together in input order, and whatever
- * depends on the cycle comes after all of them.
- */
+/** Stable. Members of a dependency cycle stay together in input order, before whatever depends on them. */
 export function orderByDependencies<T>(
   items: readonly T[],
   keyOf: (item: T) => string,
@@ -160,7 +132,6 @@ export function orderByDependencies<T>(
 
   const placed = new Set<number>()
   const ordered: T[] = []
-  // Components sorted by their earliest member keep cycle-free input order.
   const pending = components
     .map((members, component) => ({ component, members: [...members].sort((a, b) => a - b) }))
     .sort((a, b) => (a.members[0] ?? 0) - (b.members[0] ?? 0))
@@ -186,7 +157,6 @@ export function orderByDependencies<T>(
   return ordered
 }
 
-/** Reverses every edge: key → keys of the definitions that reference it. */
 export function invertDependencyGraph(graph: DependencyGraph): DependencyGraph {
   const inverted = new Map<string, Set<string>>()
   for (const [key, targets] of graph) {
@@ -207,7 +177,6 @@ function definitionReferences(def: SchemaDefinition, sources?: LoadSources): Obj
   return dictionarySourceReferences(def, sources)
 }
 
-// Column default expressions, such as `{ expression: "dictGet('db.dict', 'name', id)" }`.
 function tableReferences(def: TableDefinition, sources?: LoadSources): ObjectReference[] {
   const defaults = def.columns.flatMap((column) => {
     if (column.default === undefined) return []
@@ -220,8 +189,7 @@ function tableReferences(def: TableDefinition, sources?: LoadSources): ObjectRef
   return def.as ? [...defaults, ...selectReferences(def.as, def.database, sources)] : defaults
 }
 
-// Initial SELECTs and view bodies bind unqualified names in the connection
-// database at creation. Offline load planning doesn't know that database.
+// ClickHouse binds unqualified names in the connection database at creation, which offline load planning doesn't know.
 function selectReferences(sql: string, database: string, sources?: LoadSources): ObjectReference[] {
   if (!sources?.conservative) return sqlReferences(sql, database, sources)
   return sqlReferences(sql, '', sources).flatMap((ref) =>
@@ -237,7 +205,6 @@ export function isIndirectLoadEngine(engine: string): boolean {
   return /^(Distributed|Merge|Buffer)$/i.test(identifier(significantTokens(engine)[0]))
 }
 
-// Only inspect the source arguments. Unknown expressions widen the candidate set.
 function indirectSources(tokens: SQLToken[], at: number, sources: LoadSources): ObjectReference[] {
   const kind = identifier(tokens[at]).toLowerCase()
   const merge = kind === 'merge'
@@ -262,8 +229,7 @@ function indirectSources(tokens: SQLToken[], at: number, sources: LoadSources): 
     const single = args.length === 1
     const pattern = single ? database : name
     const exact = pattern === undefined ? undefined : simpleMergePattern(pattern)
-    // Merge discovers tables at execution. A name match alone does not require
-    // a future reader of this load to exist before it.
+    // Merge discovers tables at execution, so a name match alone does not require a future reader of this load to exist before it.
     const matches = exact ? (value: string) => exact.test(value) : mergeMatcher(pattern)
     return candidates.filter((ref) => (single || !database || ref.database === database) && matches(ref.name))
   }
@@ -279,16 +245,13 @@ function indirectSources(tokens: SQLToken[], at: number, sources: LoadSources): 
   return candidates.filter((ref) => (!database || ref.database === database) && (!name || ref.name === name))
 }
 
-// Restrict JS matching to a literal with one digit run or a single group
-// of literal alternatives. Everything else uses conservative matching below.
+// ClickHouse uses RE2: never run other patterns through JavaScript's backtracking regex engine.
 function simpleMergePattern(pattern: string): RegExp | undefined {
   const digits = /^\^?\w*(?:(?:\[0-9\]|\\d)(?:\{\d{1,3}\}|[+*?])?)?\$?$/
   const alternatives = /^\^?\w*\(\w+(?:\|\w+)+\)\$?$/
   return digits.test(pattern) || alternatives.test(pattern) ? new RegExp(pattern) : undefined
 }
 
-// ClickHouse uses RE2. Only narrow by a required literal, never run arbitrary
-// patterns through JavaScript's backtracking regex engine.
 function mergeMatcher(pattern = ''): (name: string) => boolean {
   if (pattern.includes('|')) return () => true
   const anchored = pattern.startsWith('^')
@@ -300,7 +263,6 @@ function mergeMatcher(pattern = ''): (name: string) => boolean {
   return anchored ? (name) => name.startsWith(literal) : (name) => name.includes(literal)
 }
 
-// SOURCE(CLICKHOUSE(... TABLE 't' DB 'd' ...)) or SOURCE(CLICKHOUSE(... QUERY '...' ...)).
 function dictionarySourceReferences(def: DictionaryDefinition, sources?: LoadSources): ObjectReference[] {
   const tokens = significantTokens(def.source)
   if (!/^clickhouse$/i.test(identifier(tokens[0])) || tokens[1]?.text !== '(') return []
@@ -319,12 +281,6 @@ function dictionarySourceReferences(def: DictionaryDefinition, sources?: LoadSou
   return [{ database: params.get('DB') ?? def.database, name: table }]
 }
 
-/**
- * Objects a SQL query or expression reads: qualified `db.name` pairs anywhere,
- * the name argument of dictGet-family/joinGet/dictionary(), and unqualified
- * FROM/JOIN targets, resolved against `ownDatabase` unless a CTE in scope has
- * that name.
- */
 function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources): ObjectReference[] {
   const tokens = significantTokens(sql)
   const level = (query: boolean): QueryScope => ({ query, cteNames: new Set(), literalAliases: new Set(), withList: 'none' })
@@ -345,10 +301,9 @@ function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources):
         : scope.commaAdds === 'column' && word(tokens, i - 1) === ','
       const query = opensTables(tokens, i + 1) ||
         (/^(select|with)$/.test(word(tokens, i + 1)) && !(listsTables && startsWithTable(tokens, i + 1)))
-      // A CTE's column list is a parenthesis of its own; only the body declares.
       const declaresOnClose = scope.pendingCte?.bodyAt === i ? scope.pendingCte.name : undefined
       if (declaresOnClose !== undefined) scope.pendingCte = undefined
-      // FROM (a JOIN b): the parenthesis holds tables, starting with its first name.
+      // `FROM (a JOIN b)`: the parenthesis holds tables.
       const tableList = !query && listsTables
       if (listsTables) scope.commaAdds = 'table'
       scopes.push({
@@ -382,11 +337,7 @@ function sqlReferences(sql: string, ownDatabase: string, sources?: LoadSources):
   return references
 }
 
-// `WITH a AS (…), b AS (…) SELECT …` declares the CTEs `a` and `b` for this
-// level and every level inside it. Each name takes effect when its body
-// closes: a CTE body that names its own CTE reads the real object, and only
-// `WITH RECURSIVE` lets a body see its own name. The list ends at the level's
-// SELECT, so a later `WINDOW w AS (…)` declares nothing.
+// A CTE name takes effect when its body closes: until then it names the real object, except in `WITH RECURSIVE`.
 function trackWithList(tokens: SQLToken[], i: number, scope: QueryScope): void {
   const token = tokens[i]
   if (!token) return
@@ -425,9 +376,6 @@ function isLiteral(tokens: SQLToken[]): boolean {
   return /^[-1,()[\]]+$/.test(shape) && !/[1)\]][-1([]|-[^1]|[([,][,)\]]/.test(shape)
 }
 
-// The `(` that opens a CTE body, after the CTE name: an optional column list
-// `(a, b)`, `AS`, an optional `MATERIALIZED`, then the body. Anything else,
-// such as `lower(x) AS alias`, is an expression alias, not a CTE.
 function cteBodyStart(tokens: SQLToken[], afterName: number): number | undefined {
   let i = tokens[afterName]?.text === '(' ? closingParenthesis(tokens, afterName) + 1 : afterName
   if (!/^as$/i.test(tokens[i]?.text ?? '')) return undefined
@@ -436,7 +384,6 @@ function cteBodyStart(tokens: SQLToken[], afterName: number): number | undefined
   return tokens[i]?.text === '(' ? i : undefined
 }
 
-// Index of the `)` matching the `(` at `open`, or past the end when unbalanced.
 function closingParenthesis(tokens: SQLToken[], open: number): number {
   let depth = 0
   for (let i = open; i < tokens.length; i += 1) {
@@ -450,8 +397,7 @@ function closingParenthesis(tokens: SQLToken[], open: number): number {
   return tokens.length
 }
 
-// `db.name`, with bare or quoted parts and any comments around the dot. A pair
-// right after another dot is a column path (`db.t.col`), not an object.
+// A pair right after another dot is a column path (`db.t.col`), not an object.
 function qualifiedReference(tokens: SQLToken[], i: number): ObjectReference | undefined {
   const first = tokens[i]
   const second = tokens[i + 2]
@@ -461,10 +407,6 @@ function qualifiedReference(tokens: SQLToken[], i: number): ObjectReference | un
   return database === undefined || name === undefined ? undefined : { database, name }
 }
 
-// The first argument of dictGet and the other OBJECT_NAME_FUNCTION calls: a
-// string (`dictGet('db.dict', …)`) or a bare or quoted name (`dictGet(dict, …)`).
-// ClickHouse resolves an unqualified one against the current database; a
-// qualified `db.dict` is found as a pair.
 function objectNameArgument(tokens: SQLToken[], i: number, ownDatabase: string): ObjectReference | undefined {
   const token = tokens[i]
   if (!OBJECT_NAME_FUNCTION.test(identifier(token))) return undefined
@@ -477,12 +419,11 @@ function objectNameArgument(tokens: SQLToken[], i: number, ownDatabase: string):
   return name !== undefined && (after === ',' || after === ')') ? { database: ownDatabase, name, unqualified: true } : undefined
 }
 
-// The token's text in lower case. A quoted name keeps its quotes, so it never equals a keyword.
+// A quoted name keeps its quotes, so it never equals a keyword.
 function word(tokens: SQLToken[], i: number): string {
   return tokens[i]?.text.toLowerCase() ?? ''
 }
 
-// The tokens after `i` at its parenthesis level, without what nested parentheses hold.
 function restOfLevel(tokens: SQLToken[], i: number): number[] {
   const rest: number[] = []
   for (let at = i + 1; at < tokens.length && tokens[at]?.text !== ')'; at += 1) {
@@ -492,7 +433,6 @@ function restOfLevel(tokens: SQLToken[], i: number): number[] {
   return rest
 }
 
-// Whether an operand or a name, not a clause, comes after this token.
 function expectsName(token: SQLToken | undefined): boolean {
   return token?.kind === 'punctuation' ? !/^[()\]}*]$/.test(token.text) : BEFORE_NAME.test(token?.text.toLowerCase() ?? '')
 }
@@ -511,9 +451,7 @@ function membershipTarget(tokens: SQLToken[], at: number): number {
   return target
 }
 
-// `* EXCEPT a` and `* EXCEPT (a, b)` drop columns, while a query follows the set
-// operator. `EXCEPT from` is a column only before a comma, the real FROM or another
-// such EXCEPT: `EXCEPT FROM except SELECT a` reads a table.
+// `* EXCEPT a` drops columns, while a query follows the set operator: `EXCEPT FROM except SELECT a` reads a table.
 function dropsColumns(tokens: SQLToken[], except: number): boolean {
   const next = tokens[except + 1]
   const after = word(tokens, except + 2)
@@ -522,8 +460,7 @@ function dropsColumns(tokens: SQLToken[], except: number): boolean {
   return next !== undefined && next.kind !== 'punctuation' && !/^(select|with|all|distinct|union|except|intersect)$/i.test(next.text)
 }
 
-// A query has one FROM and its JOINs come after it, so a `from` or `join` with
-// `FROM db.` or `FROM (` still to come at its level is a column of that name.
+// A query has one FROM, so a `from` or `join` with `FROM db.` or `FROM (` still to come at its level is a column of that name.
 function isSelectedColumn(tokens: SQLToken[], i: number): boolean {
   if (word(tokens, i) === 'join' && word(tokens, i - 1) === ',') return true
   const end = restOfLevel(tokens, i).find((at) => {
@@ -534,12 +471,10 @@ function isSelectedColumn(tokens: SQLToken[], i: number): boolean {
   return end !== undefined && word(tokens, end) === 'from'
 }
 
-// `x IS [NOT] DISTINCT FROM y`, with FROM at `i`.
 function isDistinctFrom(tokens: SQLToken[], i: number): boolean {
   return /(^| )is (not )?distinct from$/.test([i - 3, i - 2, i - 1, i].map((at) => word(tokens, at)).join(' '))
 }
 
-// Whether `from` or `join` at `i` starts a list of tables, not a column of that name.
 function opensTables(tokens: SQLToken[], i: number): boolean {
   const next = tokens[i + 1]
   // The dot of `1. FROM` belongs to the number.
@@ -548,9 +483,7 @@ function opensTables(tokens: SQLToken[], i: number): boolean {
     !isDistinctFrom(tokens, i) && !isSelectedColumn(tokens, i)
 }
 
-// Whether `select` or `with` at `i`, first in a parenthesis that can hold tables,
-// is a table of that name. Tables reach a JOIN before any FROM; without either,
-// only a token that can follow a table name makes it one.
+// Tables reach a JOIN before any FROM; without either, only a token that can follow a table name makes it one.
 function startsWithTable(tokens: SQLToken[], i: number): boolean {
   const next = tokens[i + 1]
   if (next?.kind === 'punctuation' ? !/^[.,)]$/.test(next.text) : /^(number|string)$/.test(next?.kind ?? '')) return false
@@ -558,15 +491,11 @@ function startsWithTable(tokens: SQLToken[], i: number): boolean {
   return first === undefined ? /^([.,]|as|final|sample)$/.test(word(tokens, i + 1)) : word(tokens, first) !== 'from'
 }
 
-// Whether the word at `i` is the clause `clause`, not a name.
 function isClause(tokens: SQLToken[], i: number, clause: RegExp): boolean {
   if (expectsName(tokens[i - 1])) return false
   return clause.test([i, i + 1, i + 2].map((at) => word(tokens, at)).join(' '))
 }
 
-// `FROM name` / `JOIN name` in query context. Skips `ARRAY JOIN expr`,
-// `x IS [NOT] DISTINCT FROM y`, qualified names (found as pairs), table
-// functions (`numbers(10)`) and CTE names declared at this level or above.
 function unqualifiedTableTarget(
   tokens: SQLToken[],
   i: number,
@@ -598,15 +527,13 @@ function unqualifiedTableTarget(
   const after = word(tokens, index + 1)
   // In `(from JOIN (a …))` the table is `from`: there is no function `join(…)`.
   if (target === undefined || after === '.' || (after === '(' && word(tokens, index) !== 'join')) return undefined
-  // A subquery, or a constant such as NULL or DATE '2024-01-01', is not a table.
   const subquery = tokens[index - 1]?.text === '(' && !/^[,)]$/.test(after) && /^(select|with|from)$/.test(word(tokens, index))
   if (membership && (subquery || /^(null|true|false)$/.test(word(tokens, index)) || tokens[index + 1]?.kind === 'string')) return undefined
   if (scopes.some((scope) => scope.cteNames.has(target) || (membership && scope.literalAliases.has(target)))) return undefined
   return { database: ownDatabase, name: target, unqualified: true }
 }
 
-// Mirrors ClickHouse's QualifiedTableName::tryParseFromString: one dot splits
-// database and name; no dot means the current database.
+// Mirrors ClickHouse's QualifiedTableName::tryParseFromString.
 function parseObjectName(value: string, ownDatabase: string): ObjectReference | undefined {
   const parts = value.split('.')
   if (parts.some((part) => part.length === 0) || parts.length > 2) return undefined
@@ -615,11 +542,7 @@ function parseObjectName(value: string, ownDatabase: string): ObjectReference | 
   return second === undefined ? { database: ownDatabase, name: first, unqualified: true } : { database: first, name: second }
 }
 
-/**
- * Whether a materialized view query names an object without its database.
- * CREATE binds such a name to the session's database, MODIFY QUERY to the
- * view's. The table functions can resolve names of their own the same way.
- */
+/** CREATE binds an unqualified name to the session's database, MODIFY QUERY to the view's. */
 export function hasUnqualifiedReference(sql: string): boolean {
   return sqlReferences(sql, '').some((ref) => ref.unqualified) ||
     significantTokens(sql).some((token, i, tokens) => tokens[i + 1]?.text === '(' && INDIRECT_TABLE_FUNCTION.test(identifier(token)))
@@ -629,7 +552,7 @@ function significantTokens(sql: string): SQLToken[] {
   return tokenizeSQL(sql).filter((token) => !isTrivia(token))
 }
 
-// Tarjan's algorithm over index-based edges (`edges[v]` = nodes v points to).
+// Tarjan's algorithm.
 export function stronglyConnectedComponents(edges: number[][]): number[][] {
   let counter = 0
   const index = new Map<number, number>()
@@ -637,8 +560,7 @@ export function stronglyConnectedComponents(edges: number[][]): number[][] {
   const onStack = new Set<number>()
   const stack: number[] = []
   const components: number[][] = []
-  // The depth-first search keeps its own stack of { node, next edge position },
-  // so a long chain (thousands of columns) can't overflow the call stack.
+  // An explicit stack, so a chain of thousands of columns can't overflow the call stack.
   const frames: { v: number; next: number }[] = []
 
   const enter = (v: number): void => {

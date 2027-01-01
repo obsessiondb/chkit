@@ -3,11 +3,7 @@ export interface PluginRunContext {
   print: (value: unknown) => void
 }
 
-/**
- * Bind a plugin's error class once and get a factory for command `run`
- * handlers: each handler is wrapped in the shared error-to-exit-code
- * envelope (json/text failure output, exit 2 for config errors, 1 otherwise).
- */
+/** Exit code 2 for config errors, 1 otherwise. */
 export function createPluginRunner<C extends PluginRunContext>(runner: {
   configErrorClass?: new (message: string) => Error
 }) {

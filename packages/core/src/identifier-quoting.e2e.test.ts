@@ -1,11 +1,3 @@
-/**
- * Live round-trip for identifier quoting.
- *
- * Executes chkit-generated DDL whose table and column names contain characters
- * a source catalog (e.g. Postgres via CDC) may legally use, then reads the names
- * back from system tables to prove ClickHouse stored exactly what was declared.
- */
-
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createClient } from '@clickhouse/client'
@@ -51,10 +43,7 @@ async function exec(sql: string): Promise<void> {
   await client.command({ query: sql })
 }
 
-// ObsessionDB exposes its replicas as the `default` cluster, and each request
-// lands on any of them. An ALTER that runs on a replica that has not applied
-// the previous DDL writes back its stale schema and loses that change (#709),
-// so the names are read on every replica: one list per replica with the table.
+// On ObsessionDB, an ALTER on a replica that has not applied the previous DDL loses that change, so the names are read on every replica.
 let replicas = 0
 const onEveryReplica = (names: string[]) => Array.from({ length: replicas }, () => names)
 
@@ -71,9 +60,7 @@ async function readColumnNames(): Promise<string[][]> {
   )
 }
 
-// ObsessionDB DDL is eventually consistent: re-read until the expected shape
-// appears, then let the caller's expect report the real diff on timeout.
-// Each test outlives its polls, so bun's 5s default never cuts one short.
+// ObsessionDB DDL is eventually consistent. Each test outlives its polls, so bun's 5s default never cuts one short.
 const POLL_DEADLINE_MS = 30_000
 const POLL_TEST_TIMEOUT_MS = POLL_DEADLINE_MS + 15_000
 async function pollColumnNames(expected: string[][]): Promise<string[][]> {

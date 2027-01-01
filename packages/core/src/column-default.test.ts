@@ -37,7 +37,6 @@ const issueMessages = (columns: ColumnDefinition[]) =>
 const operationTypes = (oldColumns: ColumnDefinition[], newColumns: ColumnDefinition[]) =>
   planDiff([events(oldColumns)], [events(newColumns)]).operations.map((operation) => operation.type)
 
-// The planner's note on a MODIFY COLUMN that changes a DEFAULT or MATERIALIZED expression.
 const historicalValuesWarning = (column: string) =>
   `Changing the expression for app.events.${column} does not rewrite stored historical values. Review a separate MATERIALIZE COLUMN migration if a rewrite is required; never reconstruct values from discarded EPHEMERAL inputs.`
 
@@ -62,8 +61,6 @@ describe('parseColumnDefault', () => {
     })
   })
 
-  // ClickHouse reads # as a comment only before a space or `!`: trimming the
-  // space of an empty `# ` comment would leave a bare #, a syntax error.
   test('trims an empty # comment at the end like whitespace', () => {
     for (const expression of ['now() # ', 'now() #  \n# \t', 'now() # \n\u00a0']) {
       expect(parseColumnDefault({ expression })).toEqual({ kind: 'expression', sql: 'now()' })
@@ -76,7 +73,6 @@ describe('parseColumnDefault', () => {
     expect(parseColumnDefault({ expression: 'now() # note ' })).toEqual({ kind: 'expression', sql: 'now() # note' })
     expect(parseColumnDefault({ expression: 'now() #! ' })).toEqual({ kind: 'expression', sql: 'now() #!' })
     expect(parseColumnDefault({ expression: "concat('a', '# ') " })).toEqual({ kind: 'expression', sql: "concat('a', '# ')" })
-    // A tab or a no-break space after # starts no comment; validation reports the #.
     expect(parseColumnDefault({ expression: 'now() #\t' })).toEqual({ kind: 'expression', sql: 'now() #' })
     expect(parseColumnDefault({ expression: 'now() #\u00a0' })).toEqual({ kind: 'expression', sql: 'now() #' })
   })
@@ -113,8 +109,6 @@ describe('renderDefault', () => {
     expect(renderDefault('fn: now64(3) /* server clock */')).toBe('now64(3)')
   })
 
-  // ClickHouse rejects a # before anything but a space or `!`. Followed by the
-  // space chkit renders before COMMENT or CODEC, it would become a comment.
   test('ends with a newline after a stray # so nothing rendered after it is commented out', () => {
     expect(renderDefault({ expression: '1 #' })).toBe('1 #\n')
     expect(renderDefault({ expression: 'now() #\t-- note' })).toBe('now() #\n')
@@ -175,8 +169,6 @@ describe('columnTypeAcceptsStringLiteral', () => {
 })
 
 describe('storesUnparsableLiteralAsNull', () => {
-  // Each case was checked on ClickHouse 26.3: CREATE accepted
-  // `c <type> DEFAULT 'now()'` and an INSERT without c stored NULL.
   test.each([
     'Nullable(DateTime)',
     'Nullable( DateTime )',
@@ -193,8 +185,6 @@ describe('storesUnparsableLiteralAsNull', () => {
     expect(storesUnparsableLiteralAsNull(type)).toBe(true)
   })
 
-  // ClickHouse 26.3 rejects each of these at CREATE (Bool cannot parse the
-  // text; the others cannot be inside Nullable or are not Nullable at all).
   test.each([
     'DateTime',
     'Nullable(Bool)',
@@ -387,8 +377,6 @@ describe('column default canonicalization and planning', () => {
     ])
   })
 
-  // The snapshot keeps the expression as written, comments included; the
-  // docs say so (schema/dsl-reference, `default`).
   test('editing only a comment in an expression modifies the column with the same default', () => {
     const plan = planDiff(
       [events([{ name: 'ts', type: 'DateTime', default: { expression: 'now() -- set on insert' } }])],
@@ -415,8 +403,6 @@ describe('column default canonicalization and planning', () => {
     expect(column !== undefined && 'default' in column).toBe(false)
   })
 
-  // Users who already hit #234 have the quoted literal in snapshot.json. Only
-  // new definitions are validated, so the fix plans one MODIFY COLUMN.
   test('upgrades a snapshot holding a function call as a quoted literal with one MODIFY COLUMN', () => {
     const nullableBefore = planDiff(
       [events([{ name: 'seen_at', type: 'DateTime', nullable: true, default: 'now()' }])],
@@ -507,7 +493,6 @@ describe('column default validation', () => {
     expect(message).toContain('Use default: { expression: "now()" } to render DEFAULT now(). If')
   })
 
-  // Suggesting the string itself would name a fix that column_default_invalid rejects.
   test.each(['now() #', 'now() /* set on insert', "toDateTime('2024-01-01)"])(
     'suggests no expression that validation would reject (%p)',
     (value) => {
@@ -604,8 +589,6 @@ describe('column default validation', () => {
     expect(issueCodes([{ name: 'c', type: 'DateTime', default: value }])).toEqual(['column_default_invalid'])
   })
 
-  // At the end of an expression the # used to swallow the COMMENT and CODEC
-  // that follow it; ClickHouse then applied the statement without them.
   test('blocks a trailing stray # before COMMENT and CODEC in CREATE TABLE, ADD COLUMN and MODIFY COLUMN', () => {
     const column: ColumnDefinition = {
       name: 'c',
@@ -622,7 +605,6 @@ describe('column default validation', () => {
     expect(() => planDiff([events([{ name: 'c', type: 'UInt64' }])], [events([column])])).toThrow(ChxValidationError)
   })
 
-  // The advice in that message: a space after the # starts a comment, even an empty one.
   test('accepts the # once a space follows it, keeping COMMENT and CODEC', () => {
     for (const expression of ['1 # ', '1 # note']) {
       const column: ColumnDefinition = {
@@ -688,13 +670,11 @@ describe('column default validation', () => {
       { name: 'ts', type: 'DateTime', default: { expression: '' } },
       { name: 'ts', type: 'DateTime', defaultKind: 'MATERIALIZED' },
       { name: 'ts', type: 'DateTime', defaultKind: 'EPHEMERAL', default: 'now()' },
-      // An ALIAS or bare EPHEMERAL column cannot have a codec either; removing the kind fixes both.
       { name: 'ts', type: 'DateTime', defaultKind: 'ALIAS', default: 'fn:now()', codec: { kind: 'ZSTD', level: 1 } },
       { name: 'ts', type: 'DateTime', defaultKind: 'EPHEMERAL', codec: { kind: 'ZSTD', level: 1 } },
     ] satisfies ColumnDefinition[]) {
       expect(validateDefinitions([queue(column)]).map((issue) => issue.code)).toEqual(['kafka_column_default'])
     }
-    // A codec chain error is a mistake of its own.
     expect(
       validateDefinitions([queue({ name: 'ts', type: 'DateTime', defaultKind: 'ALIAS', default: 'fn:now()', codec: [] })]).map(
         (issue) => issue.code
@@ -709,8 +689,6 @@ describe('column default validation', () => {
   })
 })
 
-// #216 added defaultKind with `default: 'fn:…'` for its expressions; the
-// { expression } form is the same mechanism for every kind.
 describe('column default kinds', () => {
   const day = (column: Partial<ColumnDefinition>): ColumnDefinition => ({ name: 'day', type: 'Date', ...column })
 
@@ -773,9 +751,6 @@ describe('column default kinds', () => {
     ])
   })
 
-  // A string renders as a literal for every kind. The function-call check covers
-  // DEFAULT and EPHEMERAL; MATERIALIZED and ALIAS reject every plain string
-  // (#237), with one issue per mistake.
   test('checks a function call written as a plain string on DEFAULT and EPHEMERAL columns, and rejects it on MATERIALIZED and ALIAS', () => {
     for (const defaultKind of ['DEFAULT', 'EPHEMERAL'] as const) {
       expect(issueCodes([day({ type: 'DateTime', defaultKind, default: 'now()' })])).toEqual([
@@ -790,7 +765,6 @@ describe('column default kinds', () => {
     }
   })
 
-  // ClickHouse rejects `x DateTime EPHEMERAL 'now()'` at CREATE as it does DEFAULT.
   test('names the EPHEMERAL clause, and says ClickHouse reads an unparsable literal as NULL', () => {
     expect(issueMessages([day({ type: 'DateTime', defaultKind: 'EPHEMERAL', default: 'now()' })])).toEqual([
       'Table app.events column "day" has default "now()", a plain string that looks like a SQL function call. Plain strings render as quoted literals (EPHEMERAL \'now()\'), which ClickHouse rejects for type DateTime. Use default: { expression: "now()" } to render EPHEMERAL now(). If chkit misjudged the type and the column should hold this text, use default: { expression: "\'now()\'" }.',
@@ -803,9 +777,6 @@ describe('column default kinds', () => {
     )
   })
 
-  // An EPHEMERAL column is never stored, so ClickHouse skips its stored-type
-  // checks: LowCardinality(Nullable(DateTime)) is refused as a DEFAULT column
-  // but reads NULL as an EPHEMERAL one. Probed on ClickHouse 26.3.
   test.each([
     { type: 'LowCardinality(Nullable(DateTime))', defaultKind: 'EPHEMERAL', outcome: 'accepts for type LowCardinality(Nullable(DateTime)) but reads as NULL' },
     { type: 'LowCardinality(Nullable(UInt64))', defaultKind: 'EPHEMERAL', outcome: 'accepts for type LowCardinality(Nullable(UInt64)) but reads as NULL' },
