@@ -19,8 +19,6 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map((path) => rm(path, { recursive: true, force: true })))
 })
 
-// A stand-in ClickHouse server: it answers the executor's readonly lookup and
-// fails every other query with `error`, as ClickHouse does for a missing table.
 function serveClickHouse(readonly: number, error: { code: number; name: string }, requests: Request[]) {
   const server = Bun.serve({
     port: 0,
@@ -66,7 +64,6 @@ async function runStatus(url: string) {
   return { code, output }
 }
 
-// status only reads, so a user that can only SELECT can run it (#414).
 describe('ingest status without a journal', () => {
   for (const error of [{ code: 60, name: 'UNKNOWN_TABLE' }, { code: 81, name: 'UNKNOWN_DATABASE' }]) {
     test(`reports every stream at v0 when the journal is missing (${error.name}) and creates nothing`, async () => {

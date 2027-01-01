@@ -1,7 +1,6 @@
 import type { ClickHouseExecutor } from './index.js'
 import { allReplicas, resolveReplicaFanout, stringLiteral } from './replicas.js'
 
-/** How far back `system.query_log` is searched for fire-and-forget async inserts. */
 const ASYNC_INSERT_WINDOW_MINUTES = 10
 
 export interface QualifiedTable {
@@ -10,28 +9,14 @@ export interface QualifiedTable {
 }
 
 export interface AsyncInsertGuardOptions {
-  /** `clickhouse.cluster`; without it the `default` cluster is probed (ObsessionDB). */
+  /** Without it the `default` cluster is probed (ObsessionDB). */
   cluster?: string
   log?: (line: string) => void
 }
 
 /**
- * Refuses to go on when an asynchronous INSERT with `wait_for_async_insert = 0`
- * wrote to one of `tables` in the last 10 minutes.
- *
- * ClickHouse binds the async insert buffer of a table to its uuid. When the
- * table is renamed or exchanged before a buffer is flushed, the flush fails
- * with TABLE_UUID_MISMATCH and the buffered rows are dropped. A writer that
- * waits for the flush (`wait_for_async_insert = 1`) receives that error and
- * can retry; a fire-and-forget writer already got its acknowledgement, so its
- * rows are lost without a trace. A cutover swaps the table while writers keep
- * inserting, so it must not run while such writers are active.
- *
- * `system.query_log` is read on every replica, because an INSERT is logged by
- * the replica that received it. Only queries that went through the async
- * queue count (`ProfileEvents['AsyncInsertQuery']`), and a setting absent from
- * `Settings` has its built-in default. A user who cannot read `query_log` gets
- * a warning instead of a refusal.
+ * ClickHouse binds a table's async insert buffer to its uuid: a rename or exchange before the flush drops the buffered rows,
+ * and a writer with `wait_for_async_insert = 0` never learns of it.
  */
 export async function assertNoFireAndForgetAsyncInserts(
   executor: ClickHouseExecutor,

@@ -17,19 +17,8 @@ import { executeBackfill, type BackfillProgress, type BackfillResult } from './a
 import { buildChunkExecutionSql } from './chunking/sql.js'
 import type { Chunk } from './chunking/types.js'
 
-// #821: a chunk is done only once its rows are written, also downstream.
-//
-// A chunk INSERT into a Distributed table used to return once its rows were
-// queued on the initiator for background delivery (distributed_foreground_insert
-// = 0 by default), so the chunk was checkpointed done before any row reached a
-// shard. The local stack's one-node `cluster` (test/infra/clickhouse.xml)
-// writes its local shard in place, so the chunk runs with
-// prefer_localhost_replica = 0, as a profile could set it, and delivery is
-// stopped: rows that go through the queue stay in it.
-//
-// A profile with materialized_views_ignore_errors = 1 let a chunk end done
-// although a materialized view on its target failed to write its rows (to a
-// shard it could not reach, once delivery is in the foreground).
+// prefer_localhost_replica = 0, because the local one-node `cluster` would otherwise write its shard in place.
+// Delivery is stopped, so rows that go through the initiator's queue stay in it.
 
 const CLUSTER = 'cluster'
 const SOURCE_ROWS = 1000
@@ -90,8 +79,7 @@ beforeAll(async () => {
   await ddl.command(`CREATE TABLE ${fqn('source')} (id UInt64) ENGINE = MergeTree ORDER BY id`)
   await ddl.command(`INSERT INTO ${fqn('source')} SELECT number FROM numbers(${SOURCE_ROWS})`)
   await ddl.command(`CREATE TABLE ${fqn('local')} (id UInt64) ENGINE = MergeTree ORDER BY id`)
-  // A chunk that lands on a replica which cannot see the source yet copies
-  // nothing and still ends done: every one of a few stateless reads sees it.
+  // A replica that cannot see the source yet copies nothing, and its chunk still ends done.
   await waitForTable(ddl, database, `${prefix}local`)
   let seen = 0
   await pollUntil(async () => {
@@ -153,8 +141,7 @@ describe('e2e: a backfill chunk is done only once its rows are written', () => {
     await ddl.command(`GRANT SELECT ON system.query_log TO ${quoteIdent(user)}`)
     const executor = createStatelessLiveExecutor({ ...env, clickhouseUser: user, clickhousePassword: password })
     try {
-      // The INSERT's error can come back as its send's response, which stops
-      // the run, or later through system.query_log, which records it failed.
+      // The INSERT's error can come back as the send's response or only through system.query_log.
       const statuses: Array<string | undefined> = []
       const outcome = await runChunk(executor, 'mv_target', `${prefix}mv_plan`, '', (progress) => {
         statuses.push(progress[chunk.id]?.status)

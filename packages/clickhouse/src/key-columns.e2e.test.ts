@@ -1,8 +1,7 @@
 import { expect, onTestFinished, test } from 'bun:test'
 import { createStatelessLiveExecutor, createPrefix, dropDatabase, LOCAL_STACK_ENV, waitForTable } from './e2e-testkit.js'
 
-// Always on the local stack: ObsessionDB stores these keys without quotes, which
-// changes what they mean when a server loads the table again.
+// Local only: ObsessionDB stores these keys without quotes, which changes their meaning when a server reloads the table.
 test('MergeTree keys keep columns distinct from constants through readback and replay', async () => {
   const db = createStatelessLiveExecutor(LOCAL_STACK_ENV)
   const database = createPrefix('key_columns')

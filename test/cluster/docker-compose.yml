@@ -1,16 +1,4 @@
-# Local ClickHouse replicated cluster for chkit cluster-mode e2e verification.
-#
-#   1 shard x 2 replicas (ch1, ch2) + 1 ClickHouse Keeper.
-#   Cluster name: test_cluster
-#
-# NOT wired into normal CI (would slow it down). Run locally:
-#   docker compose -f test/cluster/docker-compose.yml up -d
-#   docker compose -f test/cluster/docker-compose.yml down -v   # reset
-#
-# Endpoints (from host):
-#   ch1  http://localhost:8123  (native 9000)
-#   ch2  http://localhost:8124  (native 9001)
-#   user: default   password: clusterpass
+# docker compose -f test/cluster/docker-compose.yml up -d
 name: chkit-cluster
 
 x-ch-common: &ch-common

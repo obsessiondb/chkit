@@ -12,8 +12,7 @@ const executor = createLiveExecutor(env)
 const destination = rawTable({ database: env.clickhouseDatabase, name: `${createPrefix('circleback_retention')}transcripts_raw` })
 const qualified = `${quoteIdent(destination.database)}.${quoteIdent(destination.name)}`
 
-// On a multi-replica service a read can land on a replica that hasn't seen the
-// latest ingestion yet, so re-read until the expected snapshot is visible.
+// On ObsessionDB a read can reach a replica that has not yet applied an acknowledged insert.
 async function settledRaw(transcript: unknown, status: string): Promise<Array<{ kind: string; data?: unknown; status?: string }>> {
   return pollUntil(
     async () => {

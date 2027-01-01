@@ -286,7 +286,6 @@ function renderTableInterface(
   )
   return {
     lines: [...read.lines, '', ...explicit.lines, '', ...insert.lines],
-    // Ordinary columns appear in all three shapes; report each defect once.
     findings: uniqueFindings([...read.findings, ...explicit.findings, ...insert.findings]),
   }
 }

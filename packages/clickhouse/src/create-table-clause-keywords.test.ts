@@ -10,10 +10,7 @@ import {
   parseUniqueKeyFromCreateTableQuery,
 } from './create-table-parser.js'
 
-// ClickHouse stores column names unquoted in the table clauses, so a column
-// named like a clause keyword (`ORDER BY settings`) is a bare word there. The
-// parser reads a keyword as a clause start only where ClickHouse does (#918).
-// chkit-py's test_create_table_clause_keywords.py asserts the same.
+// ClickHouse prints a column named like a clause keyword bare (`ORDER BY settings`).
 const KEYWORD_COLUMNS = [
   'settings',
   'ttl',
@@ -100,7 +97,6 @@ describe('a column named after a clause keyword', () => {
     expect(parseSettingsFromCreateTableQuery(query)).toEqual({ index_granularity: '1' })
   })
 
-  // Table options as ClickHouse 26.3 and 26.12 print them.
   for (const [orderBy, ttl] of [
     ['NOT ttl', 'd + toIntervalDay(1)'],
     ['a AND ttl', 'd + toIntervalDay(ttl)'],

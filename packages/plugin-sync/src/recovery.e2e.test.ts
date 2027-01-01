@@ -88,7 +88,6 @@ describe('journal recovery live env e2e', () => {
     expect((await doctorJournal(namespaceId, { ...options, table: copied.plan.replacementTable })).healthy).toBe(true)
     expect((await createClickHouseJournal({ ...options, table: copied.plan.replacementTable }).readCheckpoint(otherNamespace)).envelope?.state).toBe(7)
 
-    // Choosing the returned table models the documented explicit config change.
     const journal = createClickHouseJournal({ ...options, table: copied.plan.replacementTable })
     const selections: unknown[] = []
     const stream = defineStream({
@@ -252,7 +251,6 @@ describe('journal recovery live env e2e', () => {
     return rows.map((row) => row.name)
   }
 
-  /** Runs `fault` right after repair copies `table` into its archive. */
   function afterArchiveCopy(table: string, fault: (archive: string) => Promise<void>): ClickHouseExecutor {
     return {
       ...executor,
@@ -319,7 +317,6 @@ function canonical(rows: readonly JournalRow[]): string[] {
   return rows.map((row) => canonicalJson(row)).sort()
 }
 
-/** Records every write and every read's settings, delegating to `base`. */
 function recording(base: ClickHouseExecutor) {
   const writes: string[] = []
   const reads: Array<ClickHouseSettings | undefined> = []

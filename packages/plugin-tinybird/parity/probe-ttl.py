@@ -76,8 +76,7 @@ def cases():
         for partition in PARTITIONS:
             for inner in INNERS:
                 for interval in INTERVALS:
-                    # The full product is large: every partition x interval for the plain
-                    # shape, every shape for one interval, and every inner for four.
+                    # The full product is too large to probe.
                     shapes = SHAPES if inner == "{c}" and interval == "toIntervalMonth(1)" else SHAPES[:1]
                     if inner != "{c}" and interval not in (
                         "toIntervalMonth(1)", "toIntervalDay(1)", "toIntervalHour(1)", "toIntervalDay(7)"
@@ -92,7 +91,6 @@ def cases():
                             continue
                         seen.add((p, t))
                         yield p, t
-    # A TTL on another column than the partition key.
     for p, t in [("toYYYYMM(ts)", "d + toIntervalMonth(1)"), ("toDate(d)", "ts + toIntervalDay(1)")]:
         yield p, t
 

@@ -9,8 +9,6 @@ import {
 } from './canonicalize.js'
 import type { ClickHouseExecutor } from './index.js'
 
-// A small system.functions stand-in: the case-insensitive entries the drift
-// tests exercise, plus camelCase natives that must keep their written case.
 const TEST_REGISTRY_ROWS: FunctionRegistryRow[] = [
   { name: 'floor', case_insensitive: 1, alias_to: '' },
   { name: 'ceil', case_insensitive: 1, alias_to: '' },
@@ -30,9 +28,6 @@ function formatted(values: Array<string | null>) {
   return values.map((value) => [value === null ? null : 1, value])
 }
 
-// Minimal executor stand-in: records the SQL it was asked to run, answers the
-// system.functions read from `registryRows` (or throws for it when they are
-// null), and replays a canned arrayMap result for the formatting query.
 function fakeExecutor(
   reply: Array<string | null>,
   capture: { sql?: string },
@@ -117,7 +112,6 @@ describe('canonicalizeSqlFragments', () => {
     const map = await canonicalizeSqlFragments(executor, ['cityHash64(a,b)', 'FLOOR(from)', '((bad'], { wrap: true })
 
     expect(map.get('cityHash64(a,b)')).toBe('cityHash64(a, b)')
-    // The retried result resolves function names too.
     expect(map.get('FLOOR(from)')).toBe('floor(`from`)')
     expect(map.has('((bad')).toBe(false)
     expect(sqls).toHaveLength(2)
@@ -150,7 +144,6 @@ describe('canonicalizeSqlFragments', () => {
 
     const map = await canonicalizeSqlFragments(executor, ["concat(a,'x,y')", '', '   '], { wrap: true })
 
-    // Single-quote doubled, blanks dropped — a valid single-element array literal.
     expect(capture.sql).toContain("['concat(a,''x,y'')']")
     expect(map.get("concat(a,'x,y')")).toBe("concat(a, 'x,y')")
   })
@@ -170,13 +163,8 @@ describe('canonicalizeSqlFragments', () => {
     expect(called).toBe(false)
   })
 
-  // Guards against overflowing ClickHouse's max_query_size (256 KiB) on a large
-  // schema, which would throw and silently drop the whole run to string
-  // comparison — the feature no-opping exactly where it's needed.
   test('splits large input into multiple bounded queries and merges the results', async () => {
     const sqls: string[] = []
-    // Echo each literal in the received array back as `SELECT 0, ok`, so
-    // every fragment maps to itself regardless of how batching splits them.
     const executor = {
       async query<T>(sql: string): Promise<T[]> {
         sqls.push(sql)
@@ -186,21 +174,18 @@ describe('canonicalizeSqlFragments', () => {
       },
     } as unknown as ClickHouseExecutor
 
-    // ~40 bytes of literal each × 8000 ≈ 320 KB → forces several batches.
+    // About 40 bytes each: 320 KB, more than max_query_size (256 KiB).
     const fragments = Array.from({ length: 8000 }, (_, i) => `expr_${i}_${'x'.repeat(30)}`)
     const map = await canonicalizeSqlFragments(executor, fragments, { wrap: true })
 
     expect(sqls.length).toBeGreaterThan(1)
     for (const sql of sqls) expect(sql.length).toBeLessThan(200_000)
-    // Every distinct fragment was formatted across the batches.
     expect(map.size).toBe(fragments.length)
     expect(map.get(fragments[0]!)).toBe('ok')
     expect(map.get(fragments.at(-1)!)).toBe('ok')
   })
 
   test('resolves case-insensitive names and aliases like the server (#729)', async () => {
-    // The formatter echoes the written names while the stored query carries
-    // ClickHouse's canonical names; after registry normalization both agree.
     const writtenQuery =
       'SELECT FLOOR(toUnixTimestamp(ts) / 300) AS bucket, CEILING(x), LCASE(s) FROM drift_repro.events'
     const storedQuery =
@@ -212,13 +197,10 @@ describe('canonicalizeSqlFragments', () => {
     const storedMap = await canonicalizeSqlFragments(stored, [storedQuery], { wrap: false })
 
     expect(writtenMap.get(writtenQuery)).toBe(storedMap.get(storedQuery))
-    // Registered camelCase names keep their readable case in drift output.
     expect(writtenMap.get(writtenQuery)).toContain('toUnixTimestamp')
   })
 
   test('keeps case-sensitive function names distinct', async () => {
-    // User-defined functions are case-sensitive: lowercasing them would hide
-    // a real change between rv731_f and RV731_F.
     const a = fakeExecutor(['SELECT rv731_f(x)'], {})
     const b = fakeExecutor(['SELECT RV731_F(x)'], {})
 
@@ -235,7 +217,6 @@ describe('canonicalizeSqlFragments', () => {
 
     const map = await canonicalizeSqlFragments(executor, ['SELECT FLOOR(x)'], { wrap: false })
 
-    // No registry, no name normalization — names stay exactly as formatted.
     expect(map.get('SELECT FLOOR(x)')).toBe('SELECT FLOOR(x)')
   })
 
@@ -262,8 +243,7 @@ describe('canonicalizeSqlFragments', () => {
   })
 
   test('normalizeFunctionNames leaves dot-qualified names as written (#731 review)', () => {
-    // `analytics.FLOOR` names a parameterized view, not the built-in FLOOR:
-    // rewriting it to `analytics.floor` would merge two different views.
+    // `analytics.FLOOR` names a parameterized view, not the built-in function.
     expect(normalizeFunctionNames('analytics.FLOOR(x = 1)', TEST_REGISTRY)).toBe('analytics.FLOOR(x = 1)')
     expect(normalizeFunctionNames('analytics.floor(x = 1)', TEST_REGISTRY)).toBe('analytics.floor(x = 1)')
     expect(normalizeFunctionNames('SELECT analytics.CEILING(x), FLOOR(y)', TEST_REGISTRY)).toBe(

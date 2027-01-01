@@ -3,13 +3,6 @@ import { splitTopLevelComma } from '@chkit/core'
 import type { ImportReport } from '../src/index.js'
 import { nextCronFire } from './cron-next.js'
 
-/**
- * Object-by-object parity between what Tinybird created (the oracle) and what
- * chkit created from the imported schema. The DDL of both sides comes from
- * ClickHouse itself, so both are in ClickHouse's own formatting; after mapping
- * Tinybird's names (`d_<ws>.t_<id>_v<N>`) to chkit's, the comparison is text
- * equality after exactly these normalisations:
- */
 export const NORMALIZATIONS = {
   comment:
     "Tinybird's COMMENT '{\"resource_name\": …}' is dropped (Tinybird bookkeeping; chkit names the object instead), with the parentheses ClickHouse prints around a materialized view query only when a COMMENT follows it",
@@ -37,14 +30,12 @@ export interface OracleSnapshot {
   objects: OracleObject[]
 }
 
-/** What chkit created, read back from ClickHouse. */
 export interface ChkitSide {
   database: string
   clickhouseVersion: string
   serverTimezone: string
   objects: Map<string, { createTableQuery: string; asSelect: string; createdAt: string }>
   refreshes: Map<string, { nextRefreshTime: string }>
-  /** Endpoint SQL as ClickHouse expands it with each render's params bound. */
   endpoints?: Map<string, EndpointRender[]>
 }
 
@@ -55,16 +46,13 @@ export interface ParityEntry {
   name: string
   status: ParityStatus
   reasons: string[]
-  /** What was checked, in words. */
   checks: string[]
   normalizations: string[]
   diff?: { oracle: string; chkit: string }
 }
 
 export interface CompareDeps {
-  /** ClickHouse `formatQuerySingleLine`, on the server the chkit side ran on. */
   formatQuery: (sql: string) => Promise<string>
-  /** Extra rewrites explained by a ClickHouse version gap between oracle and chkit side. */
   versionNormalizations?: Array<{ description: string; apply: (ddl: string) => string }>
 }
 
@@ -77,7 +65,6 @@ export async function compareParity(
   const names = oracleNameMap(oracle, chkit.database)
   const entries: ParityEntry[] = []
   for (const object of oracle.objects) {
-    // A pipe the importer could not classify (INCLUDE) is reported as kind 'pipe'.
     const imported =
       report.entries.find((entry) => entry.kind === object.kind && entry.name === object.name) ??
       report.entries.find((entry) => entry.kind === 'pipe' && entry.name === object.name)
@@ -97,7 +84,6 @@ export async function compareParity(
       entries.push(await compareEndpoint(object, chkit, deps))
     }
   }
-  // Whatever chkit translated must exist in Tinybird too: an extra object is a difference, not silence.
   for (const imported of report.entries) {
     if (imported.status !== 'translated' || imported.kind === 'pipe') continue
     if (oracle.objects.some((object) => object.kind === imported.kind && object.name === imported.name)) continue
@@ -113,7 +99,6 @@ export async function compareParity(
   return entries
 }
 
-/** `d_<ws>.t_<id>_v<N>[_mv]` → `<database>.<chkit name>`. */
 function oracleNameMap(oracle: OracleSnapshot, database: string): Map<string, string> {
   const map = new Map<string, string>()
   for (const object of oracle.objects) {
@@ -134,7 +119,7 @@ function normalizeDdl(ddl: string): { ddl: string; applied: string[] } {
   const comment = / COMMENT '\{"resource_name": "[^']*"\}'$/
   if (comment.test(out)) {
     out = out.replace(comment, '')
-    // CREATE MATERIALIZED VIEW ... AS (SELECT ...) COMMENT '...': the parentheses go with the comment.
+    // ClickHouse wraps a view's SELECT in parentheses only when a COMMENT follows it.
     const wrapped = / AS \((.*)\)$/s.exec(out)
     if (out.startsWith('CREATE MATERIALIZED VIEW') && wrapped?.[1] && balanced(wrapped[1])) out = out.replace(/ AS \((.*)\)$/s, ' AS $1')
     applied.push(NORMALIZATIONS.comment)
@@ -209,8 +194,7 @@ async function compareCopy(object: Extract<OracleObject, { kind: 'copy' }>, chki
     if (object.timezone !== 'Etc/UTC' || chkit.serverTimezone !== 'UTC') {
       reasons.push(`schedule timezones differ (Tinybird ${object.timezone}, ClickHouse server ${chkit.serverTimezone})`)
     }
-    // metadata_modification_time has whole seconds and is written right after the
-    // schedule is computed, so the view was scheduled at most a second before it.
+    // metadata_modification_time has whole seconds, and is written right after the schedule is computed.
     const createdAt = new Date(`${created.createdAt.replace(' ', 'T')}Z`)
     const expected = [nextCronFire(object.cron, new Date(createdAt.getTime() - 1000)), nextCronFire(object.cron, createdAt)]
     const actual = new Date(`${refresh.nextRefreshTime.replace(' ', 'T')}Z`)
@@ -228,7 +212,6 @@ async function compareEndpoint(object: Extract<OracleObject, { kind: 'endpoint' 
   const reasons: string[] = []
   const checks: string[] = []
   let diff: ParityEntry['diff']
-  // Every param set chkit renders must have a Tinybird render to compare with.
   for (const ours of renders) {
     const key = JSON.stringify(ours.params)
     if (object.renders.some((render) => JSON.stringify(render.params) === key)) continue
@@ -254,7 +237,6 @@ async function compareEndpoint(object: Extract<OracleObject, { kind: 'endpoint' 
   return { kind: 'endpoint', name: object.name, status: reasons.length === 0 ? 'equal' : 'different', reasons, checks, normalizations: [], ...(diff ? { diff } : {}) }
 }
 
-/** True when every parenthesis outside string literals closes inside `sql`. */
 function balanced(sql: string): boolean {
   let depth = 0
   let quote: string | undefined
@@ -270,7 +252,6 @@ function balanced(sql: string): boolean {
   return depth === 0
 }
 
-/** The element list of `CREATE TABLE x (...)` with its INDEX entries sorted. */
 function sortIndexes(ddl: string): string {
   if (!ddl.startsWith('CREATE TABLE')) return ddl
   const open = ddl.indexOf('(')
@@ -302,7 +283,6 @@ function entry(object: OracleObject, status: ParityStatus, reasons: string[]): P
   return { kind: object.kind, name: object.name, status, reasons, checks: [], normalizations: [] }
 }
 
-/** Both texts from the first difference, with some context before it. */
 function focusDiff(oracle: string, chkit: string): { oracle: string; chkit: string } {
   let at = 0
   while (at < oracle.length && at < chkit.length && oracle[at] === chkit[at]) at++

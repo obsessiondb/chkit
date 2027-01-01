@@ -1,34 +1,21 @@
 import { identifierName, isTrivia, stringLiteralValue, tokenizeSQL, type SQLToken } from '@chkit/core'
 
-/**
- * What a `MODIFY COLUMN` statement sets, in `system.columns` terms. A field is
- * set only when the statement sets it: ClickHouse keeps a column's default,
- * comment and codec when MODIFY COLUMN leaves them out.
- */
+/** A field is set only when the statement sets it: MODIFY COLUMN keeps a default, comment or codec it leaves out. */
 export interface ColumnIntent {
   /** `''` after `REMOVE DEFAULT` (or MATERIALIZED, ALIAS, EPHEMERAL). */
   defaultKind?: string
-  /** The expression as written; the server formats it before it is compared. */
   defaultExpression?: string
   /** `EPHEMERAL` without an expression stores `defaultValueOfTypeName(<type>)`. */
   typeDefault?: boolean
   comment?: string
-  /** `REMOVE CODEC`. A codec the statement sets is compared between replicas only. */
   codecRemoved?: boolean
-  /** `REMOVE TTL`. A TTL the statement sets is compared between replicas only. */
   ttlRemoved?: boolean
 }
 
 const DEFAULT_KINDS = new Set(['DEFAULT', 'MATERIALIZED', 'ALIAS', 'EPHEMERAL'])
-// Clauses that may follow a column's type or default expression.
 const TRAILING_CLAUSES = new Set(['TTL', 'SETTINGS', 'FIRST', 'AFTER', 'STATISTICS', 'PRIMARY'])
 
-/**
- * Reads what `ALTER TABLE ... MODIFY COLUMN <column> ...` (or `COMMENT COLUMN
- * <column> '<text>'`) sets. Returns an empty intent when the statement is not a
- * single MODIFY COLUMN of `column` (hand-written or plugin-rewritten SQL), so
- * the wait falls back to checking that every replica agrees.
- */
+/** Empty when the statement is not a single MODIFY COLUMN of `column`. */
 export function parseModifyColumnIntent(statement: string, column: string): ColumnIntent {
   const tokens = significantTokens(statement)
   let i = findTopLevel(tokens, ['MODIFY', 'COLUMN'])
@@ -79,7 +66,6 @@ export function parseModifyColumnIntent(statement: string, column: string): Colu
   }
 }
 
-/** The columns an `ALTER TABLE` adds or modifies. */
 export function changedColumnNames(statement: string): Set<string> {
   const tokens = significantTokens(statement)
   const names = new Set<string>()
@@ -105,10 +91,7 @@ function parseCommentColumnIntent(tokens: SQLToken[], column: string): ColumnInt
   return { comment: value }
 }
 
-/**
- * Reads `ALTER TABLE ... RENAME COLUMN [IF EXISTS] <from> TO <to>`. Names may
- * contain ':', so an operation key cannot tell where `from` ends.
- */
+/** Names may contain ':', so an operation key cannot tell where `from` ends. */
 export function parseRenameColumn(statement: string): { from: string; to: string } | undefined {
   const tokens = significantTokens(statement)
   let i = findTopLevel(tokens, ['RENAME', 'COLUMN'])
@@ -124,7 +107,6 @@ function significantTokens(statement: string): SQLToken[] {
   return tokenizeSQL(statement).filter((token) => !isTrivia(token))
 }
 
-/** Index just past the first top-level occurrence of the keyword sequence. */
 function findTopLevel(tokens: SQLToken[], keywords: string[]): number {
   let depth = 0
   for (let i = 0; i < tokens.length; i++) {
@@ -136,10 +118,6 @@ function findTopLevel(tokens: SQLToken[], keywords: string[]): number {
   return -1
 }
 
-/**
- * Index of the next top-level clause keyword at or after `from`: a default
- * kind, `COMMENT '<text>'`, `CODEC(...)`, a trailing clause, `,` or `;`.
- */
 function skipToClause(tokens: SQLToken[], from: number): number {
   let depth = 0
   for (let i = from; i < tokens.length; i++) {

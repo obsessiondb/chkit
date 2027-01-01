@@ -58,7 +58,7 @@ describe('@chkit/plugin-sync live env e2e', () => {
   let executor: ClickHouseExecutor
 
   beforeAll(async () => {
-    // Ingestion fetches, loads and journals concurrently, so it needs a stateless executor.
+    // Ingestion runs queries concurrently, so it needs a stateless executor.
     executor = createStatelessLiveExecutor(liveEnv)
     await executor.command(toCreateSQL(destinationTable))
     await waitForTable(executor, database, destinationTable.name)
@@ -68,8 +68,6 @@ describe('@chkit/plugin-sync live env e2e', () => {
     await waitForTable(executor, database, integers.name)
     await executor.command(toCreateSQL(ephemeral))
     await waitForTable(executor, database, ephemeral.name)
-    // Create the journal through the product path during setup, like every
-    // other table here, instead of racing its propagation inside the first run.
     await createClickHouseJournal({ executor, database, targetId: `e2e/${prefix}`, table: journalTable }).ensure()
   }, 60_000)
 
@@ -137,8 +135,7 @@ describe('@chkit/plugin-sync live env e2e', () => {
     let acknowledgementLost = false
     const lossy: DestinationAdapter = {
       insert: async (input) => {
-        // Target the second batch, not the second call: the live destination
-        // can itself need retries before the first batch is acknowledged.
+        // By batch, not by call: the live destination can itself need retries before the first batch is acknowledged.
         if (input.rows[0]?.id === 2) {
           if (acknowledgementLost) throw new Error('target unavailable')
           await destination.insert(input)
@@ -154,7 +151,6 @@ describe('@chkit/plugin-sync live env e2e', () => {
     expect(first.streams[0]).toMatchObject({ outcome: 'failed', rows: 2, batches: 1, error: 'target unavailable' })
     expect((await journal().readCheckpoint(stream.id)).envelope?.state).toBe(1)
 
-    // A fresh executor process reconstructs everything from the journal.
     const second = await runIngestion({ selected: selectStreams([pipeline], []), backfill: undefined }, { journal: journal(), destination })
     expect(second.streams[0]).toMatchObject({ outcome: 'succeeded', error: undefined })
     expect(second.ok).toBe(true)

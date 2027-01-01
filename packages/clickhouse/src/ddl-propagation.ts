@@ -6,25 +6,20 @@ import type { ClickHouseExecutor } from './index.js'
 import { allReplicas, resolveReplicaFanout, stringLiteral, type ReplicaFanout } from './replicas.js'
 
 const RETRY_OPTIONS = { retries: 20, minTimeout: 500, factor: 1 }
-// How long a propagation wait gives every replica to show the change,
-// including slow queries. A loaded ObsessionDB service can take well over
-// 10 s to show a CREATE or DROP on every replica (#719).
+// A loaded ObsessionDB service can take well over 10 s to show a CREATE or DROP on every replica.
 const WAIT_DEADLINE_MS = 30_000
 
-// The `system.columns` fields a column definition wait compares.
 const COLUMN_FIELDS = ['type', 'default_kind', 'default_expression', 'comment', 'compression_codec'] as const
 type ColumnField = (typeof COLUMN_FIELDS)[number]
 type ColumnDefinitionRow = { replica: string } & Record<ColumnField, string>
 
-/** A field value the statement sets; `prefix` matches the start only. */
 interface ExpectedColumnValue {
   field: ColumnField
   value: string
   prefix?: boolean
 }
 
-// What each ALTER or rename appends to the `<kind>:<database>.<name>` key of the
-// object it changes. Creates and drops use the bare key.
+// What each ALTER or rename appends to the operation key. Creates and drops use the bare key.
 const KEY_SUFFIXES: ReadonlyMap<string, string> = new Map<MigrationOperationType, string>([
   ['alter_materialized_view_modify_refresh', ':refresh'],
   ['alter_materialized_view_modify_query', ':query'],
@@ -48,38 +43,26 @@ const KEY_SUFFIXES: ReadonlyMap<string, string> = new Map<MigrationOperationType
 ])
 
 /**
- * Where a propagation wait looks. Pass the configured `clickhouse.cluster`;
- * without one the `default` cluster is probed (ObsessionDB). On a target with
- * several replicas the wait holds until every replica shows the change: the
- * next statement may land on any of them, and an ALTER that runs on a replica
- * that has not applied the previous one can write back its stale schema.
+ * On several replicas a wait holds until all show the change: the next ALTER may land on any of them,
+ * and one that has not applied the previous ALTER can write back its stale schema.
  */
 export interface PropagationOptions {
   cluster?: string
-  /**
-   * The statement that ran. A MODIFY COLUMN wait reads what the statement sets
-   * from it, and a RENAME COLUMN wait reads the old and new names.
-   */
   statement?: string
-  /** Delay between checks. Defaults to 500 ms. */
+  /** Defaults to 500 ms. */
   pollIntervalMs?: number
-  /** Upper bound on a wait. Defaults to 30 s. */
+  /** Defaults to 30 s. */
   deadlineMs?: number
   /** Told when a wait passes for a table that only some servers list. */
   log?: (line: string) => void
 }
 
-// Engines that keep their rows on one server. Only Memory is proven to stay on
-// the server that created it on ObsessionDB.
+// On ObsessionDB only Memory is proven to stay on the server that created it.
 const SERVER_LOCAL_ENGINES: ReadonlySet<unknown> = new Set(['Memory', 'Log', 'TinyLog', 'StripeLog', 'Set', 'Join', 'Buffer'])
 // A Replicated database copies such a table to every server, so give it time to.
 const SERVER_LOCAL_GRACE_MS = 5_000
 
-/**
- * The replicas that must show a change to a table: only the servers that list
- * it, named in `onlyOn`, when its engine is server-local. With `clickhouse.cluster`
- * the statement ran on every server, so all of them.
- */
+/** With `clickhouse.cluster` the statement ran on every server, so all of them must show the change. */
 async function tableFanout(
   reader: ClickHouseExecutor,
   fanout: ReplicaFanout | undefined,
@@ -130,24 +113,8 @@ export async function waitForView(
 }
 
 /**
- * Waits until the dictionary's catalog row is on every replica.
- *
- * `system.dictionaries` is the wrong signal. It lists each replica's
- * in-memory loader (`ExternalLoader` load results), not the replicated
- * catalog. `CREATE OR REPLACE DICTIONARY` drops that loader entry while the
- * replica reloads, so a replica can omit the dictionary for the whole retry
- * budget after the DDL is already in `system.tables`. A following statement
- * only needs the catalog object.
- *
- * On several replicas the wait holds until every replica stores the same
- * non-nil `uuid`. A replace does not remove the row, and ClickHouse redacts
- * a SOURCE password to `[HIDDEN]` in `create_table_query`, so a password-only
- * replace compares equal to the previous definition. `CREATE OR REPLACE`
- * still assigns one new UUID in the replicated DDL (an `ON CLUSTER` statement
- * and a Replicated database), and every replica that has applied it reports
- * that UUID. `metadata_modification_time` is each replica's metadata-file
- * mtime at second precision: it can stay unchanged across a replace in the
- * same second, and two replicas that have both applied the DDL can disagree.
+ * `system.dictionaries` lists each replica's loader, which omits a dictionary while it reloads; `system.tables` is the catalog.
+ * A replace is seen by its new uuid: the definition can look unchanged, because a SOURCE password reads as `[HIDDEN]`.
  */
 export async function waitForDictionary(
   executor: ClickHouseExecutor,
@@ -204,26 +171,8 @@ export async function waitForColumnAbsent(
 }
 
 /**
- * Waits until every replica reports the column with one definition, and with
- * what `intent` says the statement set.
- *
- * Agreement: the replica that ran an ALTER has applied it when the statement
- * returns, so once every replica reports the same `type`, `default_kind`,
- * `default_expression`, `comment` and `compression_codec`, all of them have.
- * Each replica formats these values itself, so the comparison is between
- * server-formatted text and never trips over how chkit wrote an expression.
- *
- * Intent: agreement alone passes when every replica kept the old definition,
- * e.g. ObsessionDB ignoring `MODIFY COLUMN ... EPHEMERAL <default>` (#285). So
- * the fields the statement sets are compared too: the default kind and comment
- * verbatim, a removed codec as empty, and the default expression after the
- * server formats it with `formatQuerySingleLine`, the formatter that writes
- * `system.columns.default_expression`. Types and codecs the statement sets are
- * only compared between replicas: ClickHouse rewrites them (`Decimal(10,2)`
- * becomes `Decimal(10, 2)`, `ZSTD` becomes `ZSTD(1)`).
- *
- * `system.columns` has no TTL, so a statement with one also compares the TTLs
- * of the columns it changes in each replica's `create_table_query`.
+ * Agreement alone passes when every replica kept the old definition: ObsessionDB can ignore a MODIFY COLUMN ... EPHEMERAL.
+ * Types and codecs are compared only between replicas, because ClickHouse rewrites them (`ZSTD` becomes `ZSTD(1)`).
  */
 async function waitForColumnDefinition(
   executor: ClickHouseExecutor,
@@ -263,7 +212,6 @@ function columnTTLMismatch(
   return off && `replica ${off.replica} reports column TTLs ${off.ttls}, replica ${first?.replica} reports ${first?.ttls}`
 }
 
-/** Waits until no replica lists the old name and every replica lists the new one. */
 async function waitForColumnRename(
   executor: ClickHouseExecutor,
   database: string,
@@ -301,13 +249,7 @@ async function waitForIndex(
   }, options)
 }
 
-/**
- * Waits until every replica lists the materialized view with one query
- * (`system.tables.as_select`). The replica that ran MODIFY QUERY has applied it
- * when the statement returns, so once every replica agrees, all have. A
- * replica that still runs the old query would refuse a following DROP COLUMN
- * of a column the old query reads.
- */
+/** A replica that still runs the old query would refuse to drop a column that query reads. */
 async function waitForViewQuery(
   executor: ClickHouseExecutor,
   database: string,
@@ -325,12 +267,7 @@ async function waitForViewQuery(
   })
 }
 
-/**
- * Waits until every replica's `create_table_query` lists the constraint. There
- * is no system table of constraints. A replica that has not applied the ADD
- * yet would let a following `DROP CONSTRAINT IF EXISTS` (a changed constraint)
- * or `ADD CONSTRAINT IF NOT EXISTS` silently do nothing.
- */
+/** On a replica without the constraint, a following `DROP CONSTRAINT IF EXISTS` would silently do nothing. */
 async function waitForConstraint(
   executor: ClickHouseExecutor,
   database: string,
@@ -362,16 +299,8 @@ async function waitForConstraintAbsent(
 }
 
 /**
- * Waits until every replica lists both tables of `EXCHANGE TABLES a AND b`
- * with one uuid each, and the two uuids differ. The replica that ran the
- * statement has swapped them, so once all replicas agree, all have. A
- * statement that runs on a replica that has not applied the swap yet would
- * see the old names: a following DROP of the pre-cutover table would drop the
- * new one.
- *
- * With `clickhouse.cluster` the statement ran `ON CLUSTER`, which returns once
- * every host executed it, and each host may hold its own uuids, so there is
- * nothing to wait for. A single replica has nothing to wait for either.
+ * A replica that has not applied the swap sees the old names: dropping the pre-cutover table there would drop the new one.
+ * `ON CLUSTER` returns once every host ran it, and each host may hold its own uuids, so a cluster needs no wait.
  */
 export async function waitForExchange(
   executor: ClickHouseExecutor,
@@ -410,7 +339,6 @@ const EXCHANGE_PATTERN = new RegExp(
   'i',
 )
 
-/** The two tables of `EXCHANGE TABLES db.a AND db.b`, or undefined. */
 export function parseExchangeTables(statement: string): [QualifiedName, QualifiedName] | undefined {
   const match = EXCHANGE_PATTERN.exec(statement)
   if (!match) return undefined
@@ -427,11 +355,6 @@ function unquote(identifier: string): string {
   return identifier.slice(1, -1).replace(/\\(.)/g, '$1')
 }
 
-/**
- * Polls a query until its rows satisfy `predicate`, then returns them. Use for
- * reads that race DDL/DML propagation on managed ClickHouse (e.g. journal rows
- * written by a just-finished migration that aren't yet visible via FINAL).
- */
 export async function waitForRows<T>(
   executor: ClickHouseExecutor,
   sql: string,
@@ -462,16 +385,8 @@ export async function waitForTableAbsent(
 }
 
 /**
- * Parses an operation key like "table:app.users", "table:app.users:column:name",
- * "dictionary:app.users_dict", "view:app.active_users" or
- * "materialized_view:app.events_mv:refresh" into its components. `table` is the
- * object's name in system.tables, which lists views and dictionaries too.
- *
- * Names may contain ':', so the object's name runs to the last occurrence of the
- * suffix its operation type appends; without a known suffix the rest of the key
- * is the name. The database runs to the first '.': the key cannot tell a '.'
- * inside a database name from the separator, so objects in such a database are
- * not found.
+ * Names may contain ':', so the object's name runs to the last occurrence of the suffix its operation type appends.
+ * Objects in a database with '.' in its name are not found.
  */
 function parseOperationKey(
   operationType: string,
@@ -483,7 +398,6 @@ function parseOperationKey(
       column: string | undefined
       constraint?: string
       index?: string
-      /** `<from>:<to>` of a column rename. */
       rename?: string
     }
   | undefined {
@@ -508,10 +422,7 @@ function parseOperationKey(
   }
 }
 
-/**
- * The old and new names of a column rename. The statement names them; without
- * it the key's `<from>:<to>` is split only when it holds exactly one ':'.
- */
+/** Without the statement, the key's `<from>:<to>` is split only when it holds exactly one ':'. */
 function renamedColumn(member: string, statement: string | undefined): { from: string; to: string } | undefined {
   const parsed = statement === undefined ? undefined : parseRenameColumn(statement)
   if (parsed && `${parsed.from}:${parsed.to}` === member) return parsed
@@ -519,22 +430,15 @@ function renamedColumn(member: string, statement: string | undefined): { from: s
   return parts.length === 2 && parts[0] && parts[1] ? { from: parts[0], to: parts[1] } : undefined
 }
 
-/**
- * Waits for DDL propagation based on the operation type and key.
- * Called after each DDL statement in the migration execution loop.
- */
 export async function waitForDDLPropagation(
   executor: ClickHouseExecutor,
   operationType: string,
   operationKey: string,
   options?: PropagationOptions,
 ): Promise<void> {
-  // Backfill assertions execute SELECT guards. Their keys identify the guard,
-  // not an object changed by DDL, so there is no schema propagation to await.
+  // Backfill assertion keys name a guard, not an object changed by DDL.
   if (operationType === 'assert_backfill') return
-  // Cutover guards, barriers, copies and the snapshot ALTER change no object
-  // in the catalog; the objects a cutover creates and drops use the regular
-  // create/drop operation types.
+  // These change no object in the catalog.
   if (operationType.startsWith('cutover_')) return
   if (operationType === 'exchange_tables') {
     if (options?.statement === undefined) return
@@ -542,7 +446,7 @@ export async function waitForDDLPropagation(
   }
 
   const parsed = parseOperationKey(operationType, operationKey)
-  if (!parsed) return // database-level ops or unrecognized keys — no wait needed
+  if (!parsed) return
 
   if (operationType === 'create_view' && options?.statement && viewReplacementScope(options.statement)) {
     return waitForCatalogAgreement(executor, parsed.database, parsed.table, 'View', options)
@@ -561,8 +465,7 @@ export async function waitForDDLPropagation(
     case 'alter_materialized_view_modify_query':
       return waitForViewQuery(executor, parsed.database, parsed.table, options)
 
-    // ADD COLUMN IF NOT EXISTS leaves an existing column as it is, so only
-    // agreement between replicas is checked; MODIFY also checks what it sets.
+    // ADD COLUMN IF NOT EXISTS leaves an existing column as it is, so its definition is not checked.
     case 'alter_table_add_column':
     case 'alter_table_modify_column':
       if (parsed.column) {
@@ -618,9 +521,6 @@ export async function waitForDDLPropagation(
       )
 
     default:
-      // alter_table_add_projection, alter_table_modify_setting,
-      // alter_materialized_view_modify_refresh, etc.
-      // Wait for the table to exist as a basic sanity check.
       return waitForTable(executor, parsed.database, parsed.table, options)
   }
 }
@@ -644,12 +544,8 @@ async function waitForSystemRows(
 }
 
 /**
- * Runs `attempt` until it stops throwing, `pollIntervalMs` (500 ms) apart, and
- * starts no check that would begin at or after the deadline (30 s), as
- * `waitUntilApplied` does. Both time the deadline on the monotonic clock, as
- * chkit-py does, so a wall-clock change cannot stretch or end a wait. The last error is thrown. A TypeError that is not a
- * fetch network failure is a bug in the check, not lag, and p-retry throws it
- * at once.
+ * Uses the monotonic clock, so a wall-clock change cannot stretch or end a wait.
+ * p-retry throws a TypeError at once when it is not a fetch network failure.
  */
 async function pollUntilDeadline(attempt: () => Promise<void>, options: PropagationOptions | undefined): Promise<void> {
   const pollIntervalMs = options?.pollIntervalMs ?? RETRY_OPTIONS.minTimeout
@@ -706,8 +602,7 @@ function columnWhere(database: string, tableName: string, columnName: string): s
   return `database = ${stringLiteral(database)} AND table = ${stringLiteral(tableName)} AND name = ${stringLiteral(columnName)}`
 }
 
-// ClickHouse writes a constraint name bare when it is a plain identifier and
-// backquoted otherwise (`backQuoteIfNeed`), so match either spelling.
+// ClickHouse writes a constraint name bare when it is a plain identifier, and backquoted otherwise.
 function constraintWhere(database: string, tableName: string, constraintName: string): string {
   const quoted = `\`${constraintName.replace(/\\/g, '\\\\').replace(/`/g, '\\`')}\``
   const spellings = [`CONSTRAINT ${constraintName} `, `CONSTRAINT ${quoted} `]
@@ -716,17 +611,8 @@ function constraintWhere(database: string, tableName: string, constraintName: st
 }
 
 /**
- * Polls `check` until it reports no mismatch, 500 ms apart by default, until
- * the deadline (30 s by default) of the other waits. The deadline is hard:
- * chkit's queries have no request timeout, so a check that does not return
- * ends the wait at the deadline instead of holding the migration. On timeout
- * the error names what was still different on the last check that returned,
- * and says so when the check after it did not return (#750).
- *
- * A check cut off at the deadline is still in flight, so the checks go through
- * `executor.openConcurrent()` when the executor has a session: ClickHouse runs
- * one query at a time per session, and a check left running on the caller's
- * session would lock out its next request (SESSION_IS_LOCKED).
+ * A query has no request timeout, so the deadline is hard, and a check cut off there is still in flight.
+ * Checks use their own connection: one left on the caller's session would lock it (SESSION_IS_LOCKED).
  */
 async function waitUntilApplied(
   executor: ClickHouseExecutor,
@@ -782,11 +668,6 @@ async function checkBefore(
   }
 }
 
-/**
- * The `system.columns` values `intent` pins down. The default expression is
- * formatted by the server; when it cannot be formatted (a server without
- * `formatQuerySingleLine`), the expression is left to the agreement check.
- */
 async function expectedColumnValues(
   executor: ClickHouseExecutor,
   intent: ColumnIntent,
@@ -817,10 +698,6 @@ async function formatExpression(executor: ClickHouseExecutor, expression: string
   }
 }
 
-/**
- * Why the replicas' rows do not show the intended definition yet, or
- * undefined when every replica reports it.
- */
 function columnDefinitionMismatch(
   rows: ColumnDefinitionRow[],
   replicas: number,

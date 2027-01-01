@@ -70,8 +70,6 @@ export async function generateMigrationArtifacts(
   }
 }
 
-// The runMigrations function is static — it doesn't depend on the SQL splitter source,
-// so it's safe to keep as a constant string.
 const RUN_MIGRATIONS_FUNCTION = `/**
  * Run all pending migrations against the provided executor.
  * Migrations that have already been applied (tracked in _chkit_migrations) are skipped.

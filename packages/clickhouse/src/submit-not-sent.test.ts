@@ -3,10 +3,6 @@ import { createServer, type Server, type Socket } from 'node:net'
 
 import { createStatelessClickHouseExecutor, failedBeforeSending, isSubmitNotSentError } from './index.js'
 
-// #800: a submit proves it was never sent only when its connect was refused or
-// its host did not resolve. Every other failure may follow a request the
-// server read, and keeps the error a poll has to explain.
-
 function listen(onConnection: (socket: Socket, received: Buffer[]) => void): Promise<{ server: Server; port: number; received: Buffer[] }> {
   const received: Buffer[] = []
   const server = createServer((socket) => onConnection(socket, received))
@@ -47,8 +43,6 @@ describe('submit that never sent its request (#800)', () => {
     expect((error as Error).message).toBe(`Could not connect to ClickHouse at http://127.0.0.1:${port} (connection refused)`)
   })
 
-  // A submit with an admission (backfill, #765) has its own proof, as
-  // chkit-py's submit_once does: its errors stay as they were.
   test('a refused connect of a submit with an admission keeps its error', async () => {
     const port = await closedPort()
     const executor = createStatelessClickHouseExecutor({ url: `http://127.0.0.1:${port}`, username: 'default', password: '', database: 'default' })

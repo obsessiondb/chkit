@@ -219,8 +219,6 @@ export default schema(app_events, app_events_view, analytics_daily_mv)
     expect(content).not.toContain('orderBy')
   })
 
-  // #234: canonical definitions carry fn: strings; pulled files show the
-  // documented { expression } form.
   test('renders expression defaults as { expression } in either spelling, and literals as literals', () => {
     const render = (receivedAt: ColumnDefinition['default']) =>
       renderSchemaFile([
@@ -443,7 +441,6 @@ export default schema(app_events, app_events_view, analytics_daily_mv)
       { kind: 'materialized_view', database: 'app', name: 'mv', to: { database: 'app', name: 'events' }, as: 'SELECT 1 AS id', comment },
     ])
     const literal = JSON.stringify(comment)
-    // A MergeTree table carries index_granularity, so its settings come before the comment (#466).
     expect(content).toContain(
       `  orderBy: ["id"],\n  settings: {\n    index_granularity: 8192, // read-only: a change recreates the table (DROP + CREATE, or --cutover)\n  },\n  comment: ${literal},\n})`
     )
@@ -611,7 +608,6 @@ describe('@chkit/plugin-pull schema command', () => {
       content: string
     }
 
-    // chkit-py emits the same keys in the same order (#487).
     expect(Object.keys(payload)).toEqual([
       'ok',
       'command',
@@ -632,8 +628,6 @@ describe('@chkit/plugin-pull schema command', () => {
     expect(payload.content).toContain('sampleBy: "id"')
     expect(payload.content).toContain('const app_users = table({')
     expect(payload.content).toContain(`default: { expression: "''" }`)
-    // Introspected expressions of every kind keep their defaultKind (#216) and
-    // are written in the { expression } form (#234).
     expect(payload.content).toContain(
       '{ name: "domain", type: "String", defaultKind: "MATERIALIZED", default: { expression: "domain(email)" } },'
     )
@@ -1177,14 +1171,11 @@ describe('@chkit/plugin-pull schema command', () => {
     }
 
     try {
-      // A symlinked output file is replaced by the pulled file; its target is untouched.
       expect(await pull(join(project, 'link.ts'))).toBe(join(project, 'link.ts'))
       expect((await lstat(join(project, 'link.ts'))).isSymbolicLink()).toBe(false)
       expect(await readFile(join(project, 'link.ts'), 'utf8')).toContain('const app_users = table({')
       expect(await readFile(join(elsewhere, 'target.ts'), 'utf8')).toBe('// target\n')
 
-      // A dangling symlink is an existing output file: refused without --force,
-      // replaced with it, and nothing is created where it pointed.
       const refused = await run(join(project, 'dangling.ts'), false)
       expect(refused.code).toBe(2)
       expect(refused.output[0]).toEqual({
@@ -1197,11 +1188,9 @@ describe('@chkit/plugin-pull schema command', () => {
       expect((await lstat(join(project, 'dangling.ts'))).isFile()).toBe(true)
       expect((await readdir(dir)).sort()).toEqual(['elsewhere', 'project'])
 
-      // A symlinked directory is reported as given and written through by the OS.
       expect(await pull(join(project, 'linkdir', 's.ts'))).toBe(join(project, 'linkdir', 's.ts'))
       expect(await readFile(join(elsewhere, 'real', 's.ts'), 'utf8')).toContain('const app_users = table({')
 
-      // `..` after a symlinked directory is taken by text, not from the link target.
       expect(await pull(`${project}/linkdir/../x.ts`)).toBe(join(project, 'x.ts'))
       expect(await readFile(join(project, 'x.ts'), 'utf8')).toContain('const app_users = table({')
       expect((await readdir(elsewhere)).sort()).toEqual(['real', 'target.ts'])
@@ -1353,8 +1342,6 @@ TO app.t AS SELECT 1`
   })
 
   test('parseRefreshClause reads quoted DEPENDS ON names as ClickHouse means them', () => {
-    // create_table_query as ClickHouse 26.3 returns it (#631); chkit-py's
-    // test_pull.py asserts the same.
     const refresh = __testUtils.parseRefreshClause(
       'CREATE MATERIALIZED VIEW d.mv2 REFRESH EVERY 1 HOUR DEPENDS ON d.r1, d.`we\\`ird`, d.`a.b`, d.`x\\``, d.`has AS kw`, d.`q"d`, `a, b`.`TO` TO d.dst (`a` UInt8) DEFINER = default SQL SECURITY DEFINER AS SELECT a FROM d.src'
     )
@@ -1387,8 +1374,6 @@ TO app.t AS SELECT 1`
   })
 
   test('parseRefreshClause DEPENDS ON entries trim JavaScript whitespace', () => {
-    // chkit-py's test_name_trim.py asserts the same (#580). ClickHouse quotes
-    // these names, so they are quoted here too (#631).
     const refresh = __testUtils.parseRefreshClause(
       'CREATE MATERIALIZED VIEW app.mv REFRESH EVERY 1 HOUR DEPENDS ON `\ufeffapp`.`src\x85`, `\ufeffother` TO app.t AS SELECT 1'
     )
@@ -1406,7 +1391,6 @@ DEFINER = default SQL SECURITY DEFINER
 AS SELECT today() AS day, toUInt64(1) AS total`
     const refresh = __testUtils.parseRefreshClause(cloudDdl)
     expect(refresh).toEqual({ every: '30 SECOND', append: true })
-    // parseAsClause should also strip DEFINER/SQL SECURITY out of the AS body
     const asClause = __testUtils.parseAsClause(cloudDdl)
     expect(asClause).not.toContain('DEFINER')
     expect(asClause).not.toContain('SQL SECURITY')

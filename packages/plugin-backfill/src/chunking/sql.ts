@@ -9,12 +9,7 @@ import type {
 } from './types.js'
 import { BackfillConfigError } from '../errors.js'
 
-/**
- * Top-level clause keywords, in the order they may legally follow a
- * projection. `injectWhereCondition` uses this both to detect an existing
- * `WHERE` and to find the first trailing clause a new condition must be
- * inserted before.
- */
+/** In the order they may follow a projection. */
 const TRAILING_CLAUSE_KEYWORDS = [
   'WHERE',
   'GROUP BY',
@@ -26,14 +21,8 @@ const TRAILING_CLAUSE_KEYWORDS = [
 ] as const
 
 /**
- * `INSERT INTO t SELECT *` fills only `t`'s insertable columns (no MATERIALIZED,
- * ALIAS or EPHEMERAL), so `*` must expand to the same set. A user profile with
- * `asterisk_include_*_columns = 1` adds MATERIALIZED/ALIAS columns to `*`: copy
- * mode then fails on a column-count mismatch, and an mv_replay `SELECT *` can
- * shift values into the wrong target columns. Query-level SETTINGS override the
- * profile and cover every `*` in the query, including each UNION ALL branch.
- * These, written first with `async_insert = 0` for a synchronous insert, are
- * settings `insertSettings` cannot change.
+ * A profile with `asterisk_include_*_columns = 1` adds columns to `*` that `INSERT INTO t SELECT *` does not fill,
+ * which can shift values into the wrong columns.
  */
 const FIXED_INSERT_SETTINGS: Record<string, string> = {
   async_insert: '0',
@@ -41,36 +30,19 @@ const FIXED_INSERT_SETTINGS: Record<string, string> = {
   asterisk_include_alias_columns: '0',
 }
 
-/** Written by a cutover copy after `FIXED_INSERT_SETTINGS` (see `buildCutoverChunkSql`). */
 const CUTOVER_INSERT_SETTINGS: Record<string, string> = {
   insert_deduplicate: '0',
   select_sequential_consistency: '1',
 }
 
-/** Each chunk's own dedup token, which chkit writes when the plan requires one. */
 const TOKEN_SETTING = 'insert_deduplication_token'
 
-/** The dedup token a preflight tries in place of a chunk's. */
 export const PREFLIGHT_TOKEN = 'chkit_preflight'
 
 /**
- * Settings every chunk INSERT runs with, in its own SETTINGS so they win over
- * profile defaults (#765). The INSERT never runs as secondary queries on other
- * replicas or shards (parallel replicas, a Distributed INSERT SELECT), whose
- * writes its own written_rows may not count and whose query_log rows can
- * flush late, and it is always logged, its start included: a resume proves a
- * failure from that log alone.
- *
- * An INSERT into a Distributed table (the target, or a materialized view's)
- * also returns only once its rows reached the shards (#821): by default it
- * returns once they are queued on the initiator, and the chunk would be done
- * before they are delivered. A materialized view's write that fails fails the
- * INSERT: with materialized_views_ignore_errors = 1 a shard that cannot be
- * reached would drop the view's rows and the chunk would still be done. These
- * two are pinned for delivery, not for proof: writing to a remote shard runs a
- * secondary query there, so the failure of such a chunk is never proven, as
- * for any Distributed target (`unprovableTargetFailures`). They are defaults
- * that `insertSettings` can override (`DELIVERY_PINS`).
+ * In the INSERT's own SETTINGS, so they win over the user's profile.
+ * The proof pins: no secondary queries, whose writes written_rows may not count, and always logged.
+ * The delivery pins: a Distributed INSERT otherwise returns before its rows reach the shards, and a failed view write is ignored.
  */
 export const PINNED_INSERT_SETTINGS = {
   allow_experimental_parallel_reading_from_replicas: '0',
@@ -87,16 +59,11 @@ export const PINNED_INSERT_SETTINGS_SQL = Object.entries(PINNED_INSERT_SETTINGS)
   .map(([name, value]) => `${name}=${value}`)
   .join(', ')
 
-/** Per-chunk INSERT settings from `backfill({ insertSettings })`. */
 export type InsertSettings = Record<string, string | number | boolean>
 
 type PinnedSetting = keyof typeof PINNED_INSERT_SETTINGS
 
-/**
- * The pinned settings `insertSettings` may override, each with the guarantee
- * an override turns off. The others are proof pins: with another value a
- * failure could not be proven, and a replay could write a chunk's rows twice.
- */
+/** Only the delivery pins. With another proof pin a replay could write a chunk's rows twice. */
 const DELIVERY_PINS: Partial<Record<PinnedSetting, string>> = {
   distributed_foreground_insert: "a chunk can be recorded done before its rows reach a Distributed table's shards",
   materialized_views_ignore_errors: "a materialized view's failed write is dropped and the chunk is still recorded done",
@@ -107,18 +74,13 @@ const PROOF_PINS_SQL = Object.entries(PINNED_INSERT_SETTINGS)
   .map(([name, value]) => `${name}=${value}`)
   .join(', ')
 
-/**
- * Other names of the pinned settings (`system.settings.alias_for`), for a
- * server that does not list them: `enable_parallel_replicas` is an alias of
- * `allow_experimental_parallel_reading_from_replicas` from 24.10 on, and
- * `insert_distributed_sync` one of `distributed_foreground_insert`.
- */
+/** For a server that does not list them in `system.settings.alias_for`. */
 const PINNED_SETTING_ALIASES: Record<string, string> = {
   enable_parallel_replicas: 'allow_experimental_parallel_reading_from_replicas',
   insert_distributed_sync: 'distributed_foreground_insert',
 }
 
-// A setting name; any other key could smuggle text into the SETTINGS clause.
+// Any other key could smuggle text into the SETTINGS clause.
 const SETTING_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 
 function isPinnedSetting(name: string): name is PinnedSetting {
@@ -129,48 +91,27 @@ function isDeliveryPin(name: string): boolean {
   return Object.hasOwn(DELIVERY_PINS, name)
 }
 
-/**
- * The settings chkit writes itself on a chunk INSERT before the user's,
- * besides the dedup token (`TOKEN_SETTING`).
- */
 function fixedSettings(cutover: boolean): Record<string, string> {
   return { ...FIXED_INSERT_SETTINGS, ...(cutover ? CUTOVER_INSERT_SETTINGS : {}) }
 }
 
-/**
- * Every setting chkit writes on a chunk INSERT in any mode, for reading the
- * server's aliases of them (`readPinnedSettingAliases`).
- */
 export function compulsorySettingNames(): string[] {
   return [...Object.keys(PINNED_INSERT_SETTINGS), ...Object.keys(FIXED_INSERT_SETTINGS), ...Object.keys(CUTOVER_INSERT_SETTINGS), TOKEN_SETTING]
 }
 
-/** The pinned or fixed setting `key` names, itself or through an alias. */
 function compulsoryName(key: string, aliases: Record<string, string> | undefined, cutover: boolean): string | undefined {
   const names = new Set([...Object.keys(PINNED_INSERT_SETTINGS), ...Object.keys(fixedSettings(cutover)), TOKEN_SETTING])
   const name = names.has(key) ? key : (aliases?.[key] ?? PINNED_SETTING_ALIASES[key])
   return name !== undefined && names.has(name) ? name : undefined
 }
 
-/**
- * A value as the SETTINGS clause reads it: strings single-quoted (`\` escaped
- * as `\\` and `'` as `\'`, so a value cannot close its quote), booleans as
- * `true`/`false`, numbers via `String(number)`.
- */
+/** Escaped, so a value cannot close its quote. */
 function renderInsertSettingValue(value: string | number | boolean): string {
   if (typeof value === 'string') return `'${value.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`
   return String(value)
 }
 
-/**
- * Refuse `insertSettings` that name a setting chkit writes itself, or an
- * alias of one, whatever the value: the proof pins, the fixed settings, a
- * cutover copy's, and the dedup token. chkit's own are written last and would
- * win anyway; naming one is a mistake. Only the delivery pins
- * (`DELIVERY_PINS`) may be set, and each only once, not also through an
- * alias. `aliases` adds the server's own (`system.settings.alias_for`) to
- * `PINNED_SETTING_ALIASES`.
- */
+/** chkit's own settings are written last and would win, so naming one is a mistake. */
 export function assertInsertSettingsKeepPinned(
   insertSettings: InsertSettings | undefined,
   aliases?: Record<string, string>,
@@ -209,10 +150,6 @@ export function assertInsertSettingsKeepPinned(
   }
 }
 
-/**
- * `insertSettings` with a delivery pin named through an alias under its own
- * name, so it appears once in the INSERT's SETTINGS.
- */
 export function effectiveInsertSettings(
   insertSettings: InsertSettings | undefined,
   aliases?: Record<string, string>,
@@ -225,7 +162,6 @@ export function effectiveInsertSettings(
   return effective
 }
 
-/** chkit's default of each delivery pin, as the user may also write it. */
 const DELIVERY_DEFAULTS: Record<string, string[]> = {
   distributed_foreground_insert: ['1', 'true'],
   materialized_views_ignore_errors: ['0', 'false'],
@@ -236,13 +172,7 @@ function isDeliveryDefault(name: string, value: string | number | boolean): bool
   return DELIVERY_DEFAULTS[name]?.includes(text) ?? false
 }
 
-/**
- * The settings of a chunk INSERT, in one list, each later one winning over
- * the earlier: the user's own settings (a settings profile included), then
- * the delivery pins, the user's value as written or chkit's default, then
- * everything chkit requires, the fixed settings, a cutover's, the dedup token
- * and the proof pins.
- */
+/** Order matters, the later setting wins: the user's, then the delivery pins, then everything chkit requires. */
 export function chunkInsertSettingsSql(
   insertSettings: InsertSettings | undefined,
   options: { token?: string; cutover?: boolean } = {},
@@ -264,10 +194,6 @@ export function chunkInsertSettingsSql(
   return parts.join(', ')
 }
 
-/**
- * The one warning line a run prints when `insertSettings` sets a
- * delivery pin to anything but chkit's default, or undefined.
- */
 export function deliveryOverrideWarning(insertSettings: InsertSettings | undefined): string | undefined {
   const overridden = Object.entries(effectiveInsertSettings(insertSettings)).flatMap(([name, value]) => {
     const guarantee = isPinnedSetting(name) ? DELIVERY_PINS[name] : undefined
@@ -277,8 +203,6 @@ export function deliveryOverrideWarning(insertSettings: InsertSettings | undefin
   return `Warning: insertSettings overrides what every backfill chunk INSERT sets by default: ${overridden.join('; ')}.`
 }
 
-
-// ── Chunk execution SQL ──────────────────────────────────────────────────────
 
 export function buildChunkExecutionSql(input: {
   planId: string
@@ -291,7 +215,6 @@ export function buildChunkExecutionSql(input: {
   idempotencyToken?: string
   /** cutover_copy: skip rows whose key the target already holds. */
   cutoverKey?: string[]
-  /** Extra settings for the INSERT (`backfill({ insertSettings })`). */
   insertSettings?: InsertSettings
 }): string {
   const sourceTarget = input.sourceTarget ?? input.target
@@ -304,10 +227,7 @@ export function buildChunkExecutionSql(input: {
   }
 
   if (input.mvReplayQueries?.length) {
-    // Each MV feeding the target becomes a filtered SELECT; UNION ALL replays
-    // them in one INSERT so a single query_id and dedup token cover the chunk.
-    // With the plan's column list, both sides name the columns and each view's
-    // output is read by name, as ClickHouse does for a view's TO table.
+    // One INSERT for all views, so a single query_id and dedup token cover the chunk.
     const columns = input.targetColumns?.length ? input.targetColumns.map(quoteIdentifier).join(', ') : undefined
     const selects = input.mvReplayQueries.map((query) => {
       let filtered = injectPartitionFilter(query, input.chunk.partitionId)
@@ -337,13 +257,8 @@ export function buildChunkExecutionSql(input: {
 }
 
 /**
- * A cutover chunk copies the snapshot rows of the chunk whose key the shadow
- * table does not hold yet: rows the mirror already wrote, and rows an earlier
- * attempt of this chunk wrote, are skipped, so a retry never duplicates rows.
- * The key set is narrowed to the chunk's range when the range is on columns
- * the copy writes unchanged, so a chunk does not load every key of the shadow.
- * `select_sequential_consistency` makes a SharedMergeTree replica read the
- * parts other replicas committed, including mirrored rows.
+ * Skips rows whose key the shadow table already holds, so a retry never duplicates rows.
+ * `select_sequential_consistency` makes a SharedMergeTree replica read the parts other replicas committed.
  */
 function buildCutoverChunkSql(input: {
   chunk: Chunk
@@ -376,8 +291,6 @@ function buildCutoverChunkSql(input: {
   ]
   return lines.join('\n')
 }
-
-// ── WHERE-clause builders ────────────────────────────────────────────────────
 
 export function buildWhereClauseFromRanges(
   partitionId: string,
@@ -423,15 +336,7 @@ export function buildCountSql(
   return `SELECT count() AS cnt FROM ${context.database}.${context.table} WHERE ${buildWhereClauseFromFilter(filter, sortKeys)}`
 }
 
-// ── Materialized-view query rewriting ────────────────────────────────────────
-
-/**
- * Reorder a materialized-view `SELECT ... FROM ...` projection to match the
- * target table's column order. Projection items are matched to target columns
- * by their alias (`expr AS alias`); unmatched target columns fall through as
- * bare column references. Returns the query untouched when no top-level
- * `SELECT`/`FROM` pair is found (e.g. a non-SELECT statement).
- */
+/** Returns the query untouched when it has no top-level `SELECT`/`FROM`. */
 export function rewriteSelectColumns(query: string, targetColumns: string[]): string {
   const trimmed = query.trimEnd()
 
@@ -449,18 +354,7 @@ export function rewriteSelectColumns(query: string, targetColumns: string[]): st
   return `${trimmed.slice(0, projectionStart)} ${prefix}${rewritten.join(', ')}\n${trimmed.slice(bounds.fromPos)}`
 }
 
-/**
- * Extract the primary source table an mv_replay backfill must chunk against —
- * the table read by the first top-level `FROM` in a materialized view's
- * `SELECT`. Chunk conditions (`_partition_id`, sort-key ranges) are injected
- * into that SELECT and run against this source, so its physical metadata is
- * what sizing must introspect, not the (legitimately empty) target.
- *
- * Handles `db.table`, bare `table`, and backtick-quoted identifiers, ignoring a
- * trailing alias or clause. Returns `undefined` when the `FROM` target is a
- * subquery, a table function, or otherwise not a plain table reference — the
- * caller decides how to treat an unresolvable source.
- */
+/** `undefined` for a subquery, a table function or anything else that is not a plain table. */
 export function extractSourceTableRef(
   query: string,
 ): { database?: string; table: string } | undefined {
@@ -473,12 +367,6 @@ export function extractSourceTableRef(
   return parseTableIdentifier(token)
 }
 
-/**
- * Read the identifier immediately following `FROM`. Stops at the first
- * whitespace, comma, or closing paren (an alias or trailing clause). Returns
- * `undefined` for a subquery (`FROM (…)`) or table function (`name(…)`), which
- * are not plain table references.
- */
 function readFirstTableToken(text: string): string | undefined {
   let index = 0
   while (index < text.length && /\s/.test(text[index] ?? '')) index++
@@ -505,7 +393,6 @@ function readFirstTableToken(text: string): string | undefined {
   return token.length > 0 ? token : undefined
 }
 
-/** Split a possibly-qualified, possibly-backticked identifier into db/table. */
 function parseTableIdentifier(ref: string): { database?: string; table: string } | undefined {
   const segments: string[] = []
   let current = ''
@@ -533,7 +420,7 @@ function parseTableIdentifier(ref: string): { database?: string; table: string }
     const table = segments[1] ?? ''
     return database && table ? { database, table } : undefined
   }
-  return undefined // db.schema.table or malformed — unsupported
+  return undefined
 }
 
 export function injectSortKeyFilter(
@@ -562,7 +449,6 @@ export function injectSortKeyFilter(
   return injectWhereCondition(query, condition)
 }
 
-/** Locate the top-level `SELECT` and the first top-level `FROM` after it. */
 function findSelectProjectionBounds(
   sql: string,
 ): { selectPos: number; fromPos: number } | null {
@@ -578,7 +464,6 @@ function findSelectProjectionBounds(
   return { selectPos, fromPos }
 }
 
-/** Peel a leading `DISTINCT` off a projection so it survives the rewrite. */
 function splitProjectionPrefix(rawProjection: string): { prefix: string; projection: string } {
   const distinctMatch = rawProjection.match(/^DISTINCT\b\s*/i)
   if (!distinctMatch) return { prefix: '', projection: rawProjection }
@@ -587,7 +472,6 @@ function splitProjectionPrefix(rawProjection: string): { prefix: string; project
   return { prefix, projection: rawProjection.slice(prefix.length).trim() }
 }
 
-/** Map each aliased projection item (`expr AS alias`) to its full source text. */
 function buildAliasMap(items: string[]): Map<string, string> {
   const aliasMap = new Map<string, string>()
 
@@ -600,7 +484,6 @@ function buildAliasMap(items: string[]): Map<string, string> {
   return aliasMap
 }
 
-/** Return the alias of a projection item, i.e. the text after its last top-level `AS`. */
 function findColumnAlias(item: string): string | undefined {
   const asHit = findTopLevelKeywords(item, ['AS']).at(-1)
   if (!asHit) return undefined
@@ -611,12 +494,6 @@ function injectPartitionFilter(query: string, partitionId: string): string {
   return injectWhereCondition(query, `_partition_id = ${quoteSqlString(partitionId)}`)
 }
 
-/**
- * Insert `condition` into `query`'s WHERE clause, appending with `AND` when a
- * top-level `WHERE` already exists and inserting a fresh `WHERE` otherwise. The
- * condition is placed before the first trailing clause (GROUP BY, ORDER BY, …)
- * so it always lands inside the WHERE.
- */
 function injectWhereCondition(query: string, condition: string): string {
   const trimmed = query.trimEnd()
   const hits = findTopLevelKeywords(trimmed, TRAILING_CLAUSE_KEYWORDS)
@@ -637,28 +514,11 @@ function injectWhereCondition(query: string, condition: string): string {
   return `${before}\nWHERE ${condition}${after ? `\n${after}` : ''}`
 }
 
-// ── SQL string scanner (shared low-level) ────────────────────────────────────
-//
-// `findTopLevelKeywords` and `splitTopLevel` are exported for direct unit
-// testing of the quote/paren-skipping scan they share. They are intentionally
-// NOT re-exported through the package entry point (`sdk.ts`) — the package's
-// public API is unchanged.
-
 export interface KeywordHit {
   keyword: string
   position: number
 }
 
-/**
- * Walk `sql` character by character, tracking parenthesis depth and skipping
- * single-quoted string literals (with backslash escapes). `visit` is invoked
- * for every character that lies outside a string literal and is not a
- * parenthesis, receiving the current paren `depth`.
- *
- * This is the one primitive behind every SQL-structure scan in this module:
- * top-level keyword detection and top-level delimiter splitting both build on
- * it so the quote/paren bookkeeping lives in exactly one place.
- */
 function scanSqlTokens(
   sql: string,
   visit: (char: string, index: number, depth: number) => void,
@@ -687,12 +547,6 @@ function scanSqlTokens(
   }
 }
 
-/**
- * Find each occurrence of `keywords` that starts at the top level (paren depth
- * 0), on a word boundary (preceded by whitespace or start-of-string and
- * followed by whitespace or end-of-string). Matching is case-insensitive;
- * hits are returned in ascending position order.
- */
 export function findTopLevelKeywords(sql: string, keywords: readonly string[]): KeywordHit[] {
   const upper = sql.toUpperCase()
   const hits: KeywordHit[] = []
@@ -708,14 +562,12 @@ export function findTopLevelKeywords(sql: string, keywords: readonly string[]): 
   return hits
 }
 
-/** Whether `keyword` starts at `index` on a trailing word boundary (case-insensitive). */
 function keywordStartsAt(sql: string, upper: string, index: number, keyword: string): boolean {
   if (!upper.startsWith(keyword, index)) return false
   const after = index + keyword.length
   return after >= sql.length || /\s/.test(sql[after] ?? '')
 }
 
-/** Split `sql` on every top-level (paren depth 0) occurrence of `delimiter`. */
 export function splitTopLevel(sql: string, delimiter: string): string[] {
   const segments: string[] = []
   let start = 0
@@ -730,8 +582,6 @@ export function splitTopLevel(sql: string, delimiter: string): string[] {
 
   return segments
 }
-
-// ── Value formatting & condition helpers ─────────────────────────────────────
 
 function quoteIdentifier(name: string): string {
   return `\`${name.replaceAll('\\', '\\\\').replaceAll('`', '\\`')}\``
@@ -750,16 +600,11 @@ function formatBound(value: string, sortKey: SortKey): string {
     return `unhex('${Buffer.from(value, 'latin1').toString('hex')}')`
   }
 
-  // A bare string literal is converted to the column type, but the analyzer also
-  // treats it as the same constant as an equal `_partition_id` literal: from
-  // `_partition_id = '3' AND id >= '3' AND id < '133334'` it derives
-  // `_partition_id < '133334'`, a string comparison that is false, and the
-  // filter matches nothing (chkit#826). A typed constant keeps the conversion
-  // and never equals the String partition id.
+  // From `_partition_id = '3' AND id < '133334'` the analyzer derives `_partition_id < '133334'`, a string comparison that
+  // matches nothing. A typed constant never equals the String partition id.
   return `CAST(${quoteSqlString(value)}, ${quoteSqlString(sortKey.type)})`
 }
 
-/** Build the `>= from` / `< to` conditions for a single range on `sortKey`. */
 function buildRangeBoundConditions(range: ChunkRange, sortKey: SortKey): string[] {
   const conditions: string[] = []
 

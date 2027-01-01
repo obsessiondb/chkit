@@ -6,7 +6,6 @@ interface TypeChange {
   kinds?: string[]
   before: string[]
   after: string[]
-  /** The commands of each ALTER. */
   plan: string[]
   /** What each write puts in the first column, `'42'` by default. */
   value?: string
@@ -24,7 +23,6 @@ export const typeChanges = (fixture.cases as TypeChange[]).flatMap(({ kinds = ['
 
 export const otherReaders: Array<{ label: string; table?: object; view?: string }> = fixture.readers
 
-/** `x UInt64 DEFAULT a + 1` as a column. */
 export function columnOf(ddl: string) {
   const [, name = '', type = '', kind, expression, codec] =
     /^(\S+) (.+?)(?: (DEFAULT|MATERIALIZED|ALIAS|EPHEMERAL)(?: (.+?))?)?(?: CODEC\((\w+)\))?$/.exec(ddl) ?? []

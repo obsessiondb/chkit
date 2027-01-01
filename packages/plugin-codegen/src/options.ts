@@ -1,8 +1,6 @@
 import { z } from 'zod'
 import { defineFlags, type FlagMapping } from '@chkit/core'
 
-// ───── Plugin config schema (what codegen({...}) accepts) ─────
-
 const PluginConfigSchema = z.object({
   outFile: z.string().min(1).optional(),
   emitZod: z.boolean().optional(),
@@ -19,8 +17,6 @@ const PluginConfigSchema = z.object({
 
 export type PluginConfig = z.input<typeof PluginConfigSchema>
 
-// ───── Codegen command schema ─────
-
 export const CodegenSchema = z.object({
   outFile: z.string().min(1).default('./src/generated/chkit-types.ts'),
   emitZod: z.boolean().default(false),
@@ -36,8 +32,6 @@ export const CodegenSchema = z.object({
 })
 export type CodegenOptions = z.infer<typeof CodegenSchema>
 
-// ───── CLI flag definitions ─────
-
 export const CODEGEN_FLAGS = defineFlags([
   { name: '--check', type: 'boolean', description: 'Check if generated output is up-to-date' },
   { name: '--out-file', type: 'string', description: 'Output file path', placeholder: '<path>' },
@@ -50,8 +44,6 @@ export const CODEGEN_FLAGS = defineFlags([
   { name: '--migrations-out-file', type: 'string', description: 'Migration module output file path', placeholder: '<path>' },
 ] as const)
 
-// ───── Flag mapping ─────
-
 export const CODEGEN_FLAG_MAP: FlagMapping = {
   '--out-file': { key: 'outFile' },
   '--emit-zod': { key: 'emitZod' },
@@ -63,7 +55,6 @@ export const CODEGEN_FLAG_MAP: FlagMapping = {
   '--migrations-out-file': { key: 'migrationsOutFile' },
 }
 
-/** Fill defaults for partial options. Used by generators. */
 export function normalizeCodegenOptions(options: PluginConfig = {}): CodegenOptions {
   return CodegenSchema.parse(options)
 }

@@ -13,10 +13,6 @@ import type { ChunkPlan, PlannerQuery } from '../types.js'
 
 import { TABLE_PREFIX } from './constants.js'
 
-// ---------------------------------------------------------------------------
-// Shared setup
-// ---------------------------------------------------------------------------
-
 let executor: ClickHouseExecutor
 let plannerExecutor: ClickHouseExecutor
 let plannerQuery: PlannerQuery
@@ -27,8 +23,7 @@ beforeAll(() => {
   executor = createLiveExecutor(env)
   db = env.clickhouseDatabase
 
-  // The planner runs parallel queries via pMap, which requires a sessionless
-  // client to avoid ObsessionDB session locking errors.
+  // The planner sends parallel queries, which a session-bound executor rejects.
   plannerExecutor = createStatelessLiveExecutor(env)
 
   plannerQuery = async <T>(sql: string, settings?: Record<string, string | number | boolean | undefined>): Promise<T[]> => {
@@ -40,10 +35,6 @@ afterAll(async () => {
   await plannerExecutor?.close()
   await executor?.close()
 })
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 async function requireSeededTable(table: string): Promise<number> {
   const [result] = await executor.query<{ cnt: string }>(
@@ -89,19 +80,6 @@ function buildSql(plan: ChunkPlan, chunk: Chunk): string {
   })
 }
 
-// ---------------------------------------------------------------------------
-// Scenario 1: Skewed Power Law Distribution
-//
-// 80% of rows belong to a single tenant ("mega-corp"), 20% spread across
-// 200 small tenants. Sort key: (tenant_id, seq).
-//
-// Expected behavior:
-//   - The system detects "mega-corp" as a hot key
-//   - mega-corp chunks are split on the secondary dimension (seq)
-//   - Small tenants are grouped into larger chunks
-//   - All rows are covered, no gaps or overlaps
-// ---------------------------------------------------------------------------
-
 describe('e2e: skewed power law', () => {
   const table = `${TABLE_PREFIX}_skewed_power_law`
   let plan: ChunkPlan
@@ -111,8 +89,7 @@ describe('e2e: skewed power law', () => {
     totalRows = await requireSeededTable(table)
     const uncompressedBytes = await getPartitionUncompressedBytes(table)
 
-    // Target ~2 chunks: enough to exercise hot-key splitting without making
-    // CI spend most of the run on exact boundary probes.
+    // About 2 chunks: enough to exercise hot-key splitting without many exact boundary probes.
     const targetChunkBytes = Math.floor(uncompressedBytes / 2)
     plan = await chunkPlan(table, targetChunkBytes)
   }, 60_000)
@@ -134,11 +111,10 @@ describe('e2e: skewed power law', () => {
     )
     expect(megaCorpChunks.length).toBeGreaterThan(1)
 
-    // Each mega-corp chunk should have ranges on both dimensions
     for (const chunk of megaCorpChunks) {
       const dims = new Set(chunk.ranges.map((r) => r.dimensionIndex))
-      expect(dims.has(0)).toBe(true) // tenant_id
-      expect(dims.has(1)).toBe(true) // seq
+      expect(dims.has(0)).toBe(true)
+      expect(dims.has(1)).toBe(true)
     }
   })
 
@@ -178,7 +154,6 @@ describe('e2e: skewed power law', () => {
       const sql = buildSql(plan, chunk)
       expect(sql).toContain('INSERT INTO')
       expect(sql).toContain('_partition_id')
-      // mega-corp chunks should reference both sort key columns
       if (chunk.analysis.focusedValue?.value === 'mega-corp') {
         expect(sql).toContain('tenant_id >=')
         expect(sql).toContain('seq >=')
@@ -199,20 +174,6 @@ describe('e2e: skewed power law', () => {
   }, 60_000)
 })
 
-// ---------------------------------------------------------------------------
-// Scenario 2: Multiple Hot Keys
-//
-// Three tenants each hold ~30% of rows ("alpha-corp", "beta-corp",
-// "gamma-corp"), with ~10% spread across 100 small tenants.
-// Sort key: (tenant_id, seq).
-//
-// Expected behavior:
-//   - Each hot tenant is detected as a focused value
-//   - Each hot tenant is independently split on dim 1 (seq)
-//   - Small tenants are covered by non-focused chunks
-//   - All rows are accounted for with no gaps
-// ---------------------------------------------------------------------------
-
 describe('e2e: multiple hot keys', () => {
   const table = `${TABLE_PREFIX}_multiple_hot_keys`
   const hotTenants = ['alpha-corp', 'beta-corp', 'gamma-corp']
@@ -223,8 +184,7 @@ describe('e2e: multiple hot keys', () => {
     totalRows = await requireSeededTable(table)
     const uncompressedBytes = await getPartitionUncompressedBytes(table)
 
-    // Target ~6 chunks so each hot tenant (~30% > 1.5x target) still needs
-    // splitting without pushing setup close to Bun's hook timeout under load.
+    // About 6 chunks: each hot tenant still needs splitting, and setup stays within Bun's hook timeout.
     const targetChunkBytes = Math.floor(uncompressedBytes / 6)
     plan = await chunkPlan(table, targetChunkBytes)
   }, 60_000)
@@ -253,8 +213,8 @@ describe('e2e: multiple hot keys', () => {
 
       for (const chunk of tenantChunks) {
         const dims = new Set(chunk.ranges.map((r) => r.dimensionIndex))
-        expect(dims.has(0)).toBe(true) // tenant_id
-        expect(dims.has(1)).toBe(true) // seq
+        expect(dims.has(0)).toBe(true)
+        expect(dims.has(1)).toBe(true)
       }
     }
   })

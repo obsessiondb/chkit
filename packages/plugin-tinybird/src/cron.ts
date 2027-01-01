@@ -1,14 +1,6 @@
 import type { MaterializedViewRefresh } from '@chkit/core'
 
-/**
- * Maps a Tinybird `COPY_SCHEDULE` cron to a ClickHouse refresh schedule, when
- * ClickHouse fires at exactly the same instants. ClickHouse aligns
- * `REFRESH EVERY` to calendar boundaries (`EVERY 6 HOUR` fires at 00, 06, 12,
- * 18; weeks start on Monday) and `OFFSET` moves every firing by a fixed amount,
- * so only crons that are one fixed point per minute, hour, day, week or month
- * (or a minute or hour step that divides the hour or day) translate. Anything
- * else returns the reason.
- */
+/** ClickHouse aligns `REFRESH EVERY` to calendar boundaries (`EVERY 6 HOUR` fires at 00, 06, 12, 18; weeks start on Monday). */
 export type CronTranslation =
   | { ok: true; refresh: Pick<MaterializedViewRefresh, 'every' | 'offset'> }
   | { ok: false; reason: string }
@@ -61,7 +53,6 @@ export function cronToRefresh(cron: string | undefined): CronTranslation {
   return { ok: true, refresh: withOffset('1 MONTH', { day: dom - 1, hour: h, minute: m }) }
 }
 
-/** `*\/N` as N. */
 function step(field: string): number | undefined {
   const match = /^\*\/(\d+)$/.exec(field)
   return match ? Number(match[1]) : undefined

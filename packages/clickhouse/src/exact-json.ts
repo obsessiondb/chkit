@@ -2,22 +2,13 @@ import { roundTripNumber } from '@chkit/core'
 
 import type { ClickHouseJsonQueryResult } from './index.js'
 
-/**
- * Column types whose JSON numbers a double cannot hold exactly: 64-bit and
- * wider integers and Decimals. The Python port uses the same patterns.
- */
+/** A double cannot hold these types exactly. */
 const EXACT_TYPE_RE = /\b(?:U?Int(?:64|128|256)|Decimal(?:32|64|128|256)?)\b/
 
-/**
- * Column types whose values can hold any number, from a Float64 to a UInt64
- * (#438). Their numbers follow the rule of `parseJsonEachRowLine`.
- */
+/** These can hold any number, from a Float64 to a UInt64. */
 const DYNAMIC_TYPE_RE = /\b(?:JSON|Object|Dynamic)\b/
 
-/**
- * How a column's numbers are read: as doubles, as the digits ClickHouse
- * wrote, or as digits only when a double would change them.
- */
+/** `roundTrip`: as digits only when a double would change the number. */
 type NumberMode = 'double' | 'digits' | 'roundTrip'
 
 interface JsonEnvelope {
@@ -26,7 +17,6 @@ interface JsonEnvelope {
 	[key: string]: unknown
 }
 
-/** A JSON number with the digits ClickHouse wrote, when the runtime gives them. */
 interface JsonNumber {
 	readonly [JSON_NUMBER]: true
 	readonly source: string | undefined
@@ -36,17 +26,8 @@ interface JsonNumber {
 const JSON_NUMBER = Symbol('JsonNumber')
 
 /**
- * Parses a ClickHouse `FORMAT JSON` body without losing digits (#381).
- * ClickHouse writes 64-bit and wider integers and Decimals as bare JSON
- * numbers, and `JSON.parse` rounds them to a double. In a column whose type
- * is or contains one of them, every number becomes a string of the digits
- * ClickHouse sent, as `output_format_json_quote_64bit_integers = 1` and
- * `output_format_json_quote_decimals = 1` would do. Sending those settings
- * instead would fail for a `readonly = 1` user (#402). In a column whose type
- * is or contains `JSON`, `Object` or `Dynamic`, only a number a double would
- * change becomes a string, as in `parseJsonEachRowLine` (#438). Other numbers
- * stay numbers. A statement without a result set (DDL, `OPTIMIZE`) has an empty
- * body, read as no rows.
+ * ClickHouse writes wide integers and Decimals as bare JSON numbers, which `JSON.parse` rounds; they become strings here.
+ * The server's `output_format_json_quote_*` settings would fail for a `readonly = 1` user.
  */
 export function parseJsonResult<T extends Record<string, unknown>>(
 	body: string,
@@ -59,12 +40,11 @@ export function parseJsonResult<T extends Record<string, unknown>>(
 			typeof value === 'number' ? jsonNumber(context?.source, value) : value,
 	)
 	const modes = new Map(meta.map((column) => [column.name, numberMode(column.type)]))
-	// Rows keyed by column name: data, totals (WITH TOTALS) and extremes.min/max.
 	const restoreRow = (row: unknown): unknown =>
 		isRecord(row)
 			? Object.fromEntries(Object.entries(row).map(([name, cell]) => [name, restore(cell, modes.get(name) ?? 'double')]))
 			: restore(row, 'double')
-	// data first, as the Python port prints it.
+	// The Python port prints `data` first too.
 	return {
 		data: data.map(restoreRow),
 		meta,
@@ -100,8 +80,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function restore(value: unknown, mode: NumberMode): unknown {
 	if (isJsonNumber(value)) {
 		if (mode === 'double') return value.value
-		// Node 20 gives the reviver no source text: the double would be printed
-		// as if it were exact.
+		// Node 20 gives the reviver no source text: the double would be printed as if it were exact.
 		if (value.source === undefined) {
 			throw new Error(
 				'Reading 64-bit and wider integers and Decimals exactly needs Node.js 22 or later, or Bun. Upgrade Node.js or run chkit with Bun.',

@@ -124,7 +124,6 @@ type MockClientOptions = {
   insertHeaders?: Record<string, string>
 }
 
-// Reads look up the user's readonly level once per executor (#412).
 function isReadonlyLookup(sql: string): boolean {
   return sql.includes("getSetting('readonly')")
 }
@@ -243,7 +242,7 @@ describe('@chkit/clickhouse smoke', () => {
     )
 
     await executor.insert({ table: 'app.events', values: [{ id: 1 }], columns: ['id', '`raw length`'] })
-    // @clickhouse/client rejects an empty list, so it is omitted like an absent one.
+    // @clickhouse/client rejects an empty list.
     await executor.insert({ table: 'app.events', values: [{ id: 2 }], columns: [] })
 
     expect(calls.map((call) => call.columns)).toEqual([['id', '`raw length`'], undefined])
@@ -364,9 +363,7 @@ SETTINGS index_granularity = 8192;`
     })
   })
 
-  // A readonly = 1 user cannot change any setting, so reads send none on top
-  // of the client's wait_end_of_query; writes keep theirs (#402). Other users
-  // get progress headers on reads too (#412).
+  // A readonly = 1 user cannot change any setting.
   const progress = { send_progress_in_http_headers: 1, http_headers_progress_interval_ms: '30000' }
   test.each([
     [0, progress, { ...progress, max_result_rows: 3 }],
@@ -402,7 +399,6 @@ SETTINGS index_granularity = 8192;`
     await executor.queryJson?.('SELECT 1')
     await executor.command('CREATE TABLE t (a UInt8) ENGINE = Memory', { max_threads: 1 })
     await executor.insert({ table: 't', values: [{ a: 1 }] })
-    // Callers that choose their own read settings reuse the same lookup (#414).
     expect(await executor.canChangeSettings?.()).toBe(readonly !== 1)
 
     expect(lookups).toBe(1)
@@ -416,9 +412,6 @@ SETTINGS index_granularity = 8192;`
     await executor.close()
   })
 
-  // #790: async_insert and wait_for_async_insert are defaults a caller may
-  // override, sent after the caller's other settings: the server applies a
-  // request's settings in order, so a settings profile would change them.
   test('a write sends the durable insert settings last, the caller\'s value as written', async () => {
     const sent: unknown[] = []
     const client = {
@@ -514,11 +507,7 @@ SETTINGS index_granularity = 8192;`
   })
 
   test('executor.query checks exception headers before decoding the response body', async () => {
-    // With send_progress_in_http_headers=1, ClickHouse can return HTTP 200,
-    // set x-clickhouse-exception-code, then append a plain-text exception
-    // block to the body. If we decoded the body first, JSON parsing would
-    // throw before the header check ran and the streamed exception would be
-    // silently bypassed.
+    // ClickHouse can return HTTP 200 with x-clickhouse-exception-code and append a plain-text exception to the body.
     const failure = readResponse('invalid JSON: trailing exception block', {
       'x-clickhouse-exception-code': '241',
       'x-clickhouse-exception-tag': 'memlim',
@@ -619,9 +608,6 @@ ORDER BY id;`
     ])
   })
 
-  // Verbatim SHOW CREATE TABLE output from ClickHouse 26.3, including its own
-  // pretty-printing of the SELECT body. Index-only projections used to be
-  // dropped here, which is what made `chkit pull` lose them entirely.
   test('parses index-only projections alongside select projections', () => {
     const query = `CREATE TABLE default.address_counterparts
 (
@@ -647,8 +633,7 @@ SETTINGS storage_policy = 's3', index_granularity = 8192`
     ])
   })
 
-  // ClickHouse drops the parens around a single-column index expression, so the
-  // parser sees the bare form even when the table was created with `INDEX (b)`.
+  // ClickHouse drops the parens around a single-column index expression.
   test('parses a single-column index projection with a backticked name', () => {
     const query = `CREATE TABLE app.events
 (
@@ -664,9 +649,6 @@ ORDER BY a`
     ])
   })
 
-  // Regression for #190: a PROJECTION whose SELECT body contains ORDER BY sits
-  // in the column list, before the table-level clauses. The parsers used to
-  // match that inner ORDER BY and swallow the engine into orderBy/primaryKey.
   test('ignores clause keywords inside a projection SELECT body', () => {
     const query = `CREATE TABLE bi.price_history (\`day\` Date, \`csin\` String, \`min_price\` UInt32, \`_version\` UInt64 DEFAULT now64(), PROJECTION by_csin_day (SELECT csin, day, min_price ORDER BY csin, day)) ENGINE = ReplicatedReplacingMergeTree('/clickhouse/tables/{cluster}/bi/price_history_new', '{replica}', _version) PARTITION BY toYYYYMM(day) ORDER BY (day, csin) TTL day + toIntervalYear(5) SETTINGS index_granularity = 8192, deduplicate_merge_projection_mode = 'rebuild'`
 
@@ -686,8 +668,6 @@ ORDER BY a`
     ])
   })
 
-  // A column-level TTL lives in the column list too, and must not be mistaken
-  // for the table-level TTL / SETTINGS.
   test('reads table-level TTL past a column-level TTL', () => {
     const query = `CREATE TABLE app.events (\`id\` UInt64, \`ts\` DateTime, \`tmp\` String TTL ts + toIntervalDay(1)) ENGINE = MergeTree ORDER BY id TTL ts + toIntervalYear(1) SETTINGS index_granularity = 8192`
 
@@ -696,8 +676,6 @@ ORDER BY a`
     expect(parseSettingsFromCreateTableQuery(query)).toEqual({ index_granularity: '8192' })
   })
 
-  // Regression for #196: a backtick-quoted column name containing a paren used
-  // to unbalance the body scan and truncate the parse, dropping the projection.
   test('handles a backtick column name containing a paren', () => {
     const query = `CREATE TABLE app.events (\`id\` UInt64, \`weird)name\` String, PROJECTION p INDEX id TYPE basic) ENGINE = MergeTree ORDER BY id`
 
@@ -715,7 +693,6 @@ ORDER BY a`
 })
 
 describe('formatConnectionError', () => {
-  // The full server blurb chkit must NOT leak (Cloud reset URL + on-disk paths).
   const rawAuthBlurb =
     'default: Authentication failed: password is incorrect, or there is no user with such name\n\n' +
     'If you use ClickHouse Cloud, the password can be reset at https://clickhouse.cloud/\n' +
@@ -753,9 +730,7 @@ describe('formatConnectionError', () => {
   })
 
   test('detects a host typo from the message when .code is stripped (#11)', () => {
-    // Some @clickhouse/client / Node versions surface the failure only in the
-    // message with no .code, so the bare-code match misses it and the raw
-    // library string leaks.
+    // Some @clickhouse/client and Node versions give the failure only in the message, with no .code.
     const error = new Error('getaddrinfo ENOTFOUND db.exampl-typo.com. Was there a typo in the url or port?')
     expect(formatConnectionError(error, 'https://db.exampl-typo.com:8443')).toBe(
       'Could not connect to ClickHouse at https://db.exampl-typo.com:8443 (host not found)',
@@ -918,9 +893,7 @@ SETTINGS(dictionary_use_async_executor = 1, max_threads = 8)`
   })
 
   test('an EXPRESSION calling the range() array function does not shadow the real RANGE clause', () => {
-    // `range(...)` is a real ClickHouse array function, so it can legitimately
-    // appear inside an attribute's EXPRESSION. The parser must not mistake it
-    // for the dictionary-level RANGE(MIN ... MAX ...) clause.
+    // `range(...)` is also an array function, so it can appear inside an attribute's EXPRESSION.
     const shadowedRangeQuery = `CREATE DICTIONARY default.rates_dict
 (
   \`id\` UInt64,
@@ -1065,7 +1038,6 @@ describe('systemTableSource / observableSystemTable', () => {
   })
 
   test('queryStatus SQL uses configured cluster (and local tables when unset)', async () => {
-    // The replica probe finds no rows here, as on a single replica.
     const { client: capturingClient, queries, statusQueries } = createStatusCapturingClient(0)
 
     const clustered = createExecutorWithClient(
@@ -1097,9 +1069,7 @@ describe('systemTableSource / observableSystemTable', () => {
     expect(statusQueries()[1]).not.toContain('clusterAllReplicas')
   })
 
-  // #246: the query runs on the replica that received it. Without
-  // clickhouse.cluster, a multi-replica ObsessionDB service exposes its
-  // replicas as the cluster `default`.
+  // A multi-replica ObsessionDB service exposes its replicas as the cluster `default`.
   test('queryStatus reads every replica of a multi-replica target without clickhouse.cluster', async () => {
     const { client, queries, statusQueries } = createStatusCapturingClient(2)
     const executor = createExecutorWithClient(
@@ -1111,13 +1081,11 @@ describe('systemTableSource / observableSystemTable', () => {
     const [processes, queryLog] = statusQueries()
     expect(processes).toContain("FROM clusterAllReplicas('default', system.processes)")
     expect(queryLog).toContain("FROM clusterAllReplicas('default', system.query_log)")
-    // A poll skips a replica it cannot reach and keeps polling.
     expect(processes).toContain('skip_unavailable_shards = 1')
     expect(queryLog).toContain('skip_unavailable_shards = 1')
 
     queries.length = 0
     await executor.queryStatus('qid-1', { everyReplica: true })
-    // The probe ran once per executor.
     expect(queries.some((query) => query.includes('system.one'))).toBe(false)
     const [strictProcesses, strictQueryLog] = statusQueries()
     expect(strictProcesses).toContain("FROM clusterAllReplicas('default', system.processes)")
@@ -1139,9 +1107,7 @@ describe('systemTableSource / observableSystemTable', () => {
     )
   })
 
-  // #436: the status reads decode as executor.query() does. ClickHouse 26.3
-  // sends UInt64 counts as JSON numbers; a profile with
-  // output_format_json_quote_64bit_integers = 1 sends them as strings.
+  // output_format_json_quote_64bit_integers = 1 sends UInt64 counts as strings.
   test('queryStatus reads counts sent as numbers or as strings of digits', async () => {
     const running = createStatusCapturingClient(0, {
       bodies: {
@@ -1181,8 +1147,6 @@ describe('systemTableSource / observableSystemTable', () => {
   })
 })
 
-// A client that answers the replica probe with `replicas` and every status
-// read with no rows (or the JSONEachRow body in `bodies`), recording each query.
 function createStatusCapturingClient(
   replicas: number,
   options: { failProcesses?: Error; bodies?: { processes?: string; query_log?: string } } = {},
@@ -1219,7 +1183,6 @@ function createStatusCapturingClient(
 }
 
 describe('create table parser with quoted identifiers', () => {
-  // Verbatim system.tables.create_table_query from ClickHouse 26.3.
   const query =
     'CREATE TABLE default.`we\\`ird(x) na,me` (`id` UInt64, `a b` String, `c\\`d` String, `e,f)` UInt8, INDEX `i x` `a b` TYPE minmax GRANULARITY 1, PROJECTION `p\\`q` (SELECT `a b` ORDER BY `c\\`d`)) ENGINE = MergeTree PRIMARY KEY (id, `a b`) ORDER BY (id, `a b`, `e,f)`) SETTINGS index_granularity = 8192'
 

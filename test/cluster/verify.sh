@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Smoke-test the local cluster: ON CLUSTER create + cross-replica replication.
-# Exits non-zero on failure. Run via `bun run cluster:verify`.
 set -euo pipefail
 
 CH1=(docker exec chkit-ch1 clickhouse-client --password clusterpass)

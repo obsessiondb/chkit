@@ -2,8 +2,6 @@ import { describe, expect, spyOn, test } from 'bun:test'
 
 import { parseJsonResult } from './exact-json.js'
 
-// A FORMAT JSON body as ClickHouse 26.3 writes it, with
-// output_format_json_quote_64bit_integers and _decimals at their default 0.
 const BODY = `{
 	"meta": [
 		{"name": "u64", "type": "UInt64"},
@@ -81,7 +79,6 @@ describe('parseJsonResult (#381)', () => {
 	})
 
 	test('in JSON, Object and Dynamic columns, returns a number as a string only when a double would change it (#438)', () => {
-		// As ClickHouse 26.3 writes CAST(... AS JSON), Object('json') and Dynamic.
 		const result = parseJsonResult(`{
 			"meta": [
 				{"name": "j", "type": "JSON"},

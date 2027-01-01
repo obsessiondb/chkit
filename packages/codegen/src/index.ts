@@ -17,7 +17,6 @@ export interface GenerateArtifactsInput {
   plan: MigrationPlan
   cliVersion?: string
   now?: Date
-  /** `clickhouse.indexGranularity`, for a MergeTree table without index_granularity. */
   indexGranularity?: number
 }
 
@@ -31,7 +30,6 @@ export interface GenerateArtifactsOutput {
 export interface WriteSnapshotInput {
   metaDir: string
   definitions: SchemaDefinition[]
-  /** `clickhouse.indexGranularity`, for a MergeTree table without index_granularity. */
   indexGranularity?: number
 }
 
@@ -207,16 +205,10 @@ export async function generateArtifacts(input: GenerateArtifactsInput): Promise<
   }
 }
 
-/** Render a snapshot exactly as `chkit generate` writes it: 2-space JSON plus a trailing newline. */
 export function serializeSnapshot(snapshot: Snapshot): string {
   return `${JSON.stringify(snapshot, null, 2)}\n`
 }
 
-/**
- * Write `<metaDir>/snapshot.json` for `definitions`. Shared by `chkit generate`
- * and `chkit snapshot rebuild`, so both produce byte-identical files (apart from
- * `generatedAt`).
- */
 export async function writeSnapshot(input: WriteSnapshotInput): Promise<WriteSnapshotOutput> {
   await mkdir(input.metaDir, { recursive: true })
   const snapshotFile = join(input.metaDir, 'snapshot.json')
@@ -225,11 +217,6 @@ export async function writeSnapshot(input: WriteSnapshotInput): Promise<WriteSna
   return { snapshotFile, snapshot }
 }
 
-/**
- * Scaffold a blank manual migration file. Unlike {@link generateArtifacts},
- * this performs no schema diff and does not touch the snapshot — it just writes
- * a timestamped `.sql` stub for the user to hand-edit.
- */
 export async function generateEmptyMigration(
   input: GenerateEmptyMigrationInput
 ): Promise<GenerateEmptyMigrationOutput> {

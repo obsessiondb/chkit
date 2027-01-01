@@ -1,6 +1,4 @@
 <clickhouse>
-    <!-- Backfill status queries use clusterAllReplicas('cluster', ...).
-         A single local replica exercises the same queries. -->
     <remote_servers>
         <cluster>
             <shard>
@@ -12,9 +10,7 @@
                 </replica>
             </shard>
         </cluster>
-        <!-- For cluster_for_parallel_replicas: three replicas that are all this
-             server, so a query with parallel replicas runs secondary queries
-             without a second server. -->
+        <!-- Three replicas that are all this server, so parallel replicas run secondary queries. -->
         <parallel_replicas>
             <shard>
                 <replica>
@@ -38,10 +34,7 @@
             </shard>
         </parallel_replicas>
     </remote_servers>
-    <!-- An embedded one-node Keeper, so ReplicatedMergeTree tables work. A
-         bare ReplicatedMergeTree replicates under its database and table name,
-         since a {uuid} path needs an explicit UUID or ON CLUSTER: give each
-         table a new name, or DROP it SYNC, before creating it again. -->
+    <!-- A bare ReplicatedMergeTree replicates under its database and table name: give each table a new name, or DROP it SYNC. -->
     <keeper_server>
         <tcp_port>9181</tcp_port>
         <server_id>1</server_id>
@@ -70,7 +63,7 @@
     <query_log>
         <flush_interval_milliseconds>1000</flush_interval_milliseconds>
     </query_log>
-    <!-- Tests read only query_log. The other logs took a fifth of the server's CPU. -->
+    <!-- The other logs took a fifth of the server's CPU. -->
     <logger>
         <level>warning</level>
     </logger>
@@ -85,9 +78,7 @@
     <aggregated_zookeeper_log remove="1"/>
     <background_schedule_pool_log remove="1"/>
     <error_log remove="1"/>
-    <!-- The Kafka test produces messages before its consumers attach. A dropped
-         queue's consumer keeps its partitions until its session times out (45 s
-         by default), which the test's replacement queue would wait for. -->
+    <!-- A dropped queue's consumer keeps its partitions until its session times out (45 s by default). -->
     <kafka>
         <consumer>
             <auto_offset_reset>earliest</auto_offset_reset>

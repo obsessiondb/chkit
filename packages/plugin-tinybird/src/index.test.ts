@@ -63,7 +63,6 @@ describe('tinybird import command', () => {
         materialized: { translated: 5, untranslatable: 0 },
         copy: { translated: 5, untranslatable: 2 },
         endpoint: { translated: 5, untranslatable: 1 },
-        // The Kafka connection file.
         skipped: 1,
       },
     })
@@ -71,7 +70,6 @@ describe('tinybird import command', () => {
     expect(schema.startsWith("import { schema, table, materializedView } from '@chkit/core'\n")).toBe(true)
     expect(schema).toContain('//   datasource sampled:\n//     - ENGINE_SAMPLING_KEY')
     expect(schema).toContain('name: "user_snapshot_copy"')
-    // A Kafka datasource translates, with Tinybird's columns and a warning that ingestion is not translated.
     expect(schema).toContain('// Translated, with something to set up:\n//   datasource kafka_events:\n//     - Kafka ingestion is not translated')
     expect(schema).toContain('{ name: "__headers", type: "Map(String, String)" }')
     const kafka = (printed[0] as { entries: Array<{ name: string; status: string; warnings?: string[] }> }).entries.find((entry) => entry.name === 'kafka_events')
@@ -203,7 +201,6 @@ describe('tinybird import command', () => {
     const dir = await tempDir()
     const { code, printed } = await runImport({ '--out-file': join(dir, 'schema.ts'), '--queries-out-file': join(dir, 'q.ts'), '--max-depth': '1', '--dryrun': true })
     expect(code).toBe(0)
-    // With one level only the root of the fixture is read, which holds no datafiles.
     expect(printed[0]).toMatchObject({ counts: { datasource: { translated: 0, untranslatable: 0 } } })
   })
 

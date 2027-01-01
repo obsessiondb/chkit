@@ -2,13 +2,7 @@ import { getLogger } from '@logtape/logtape'
 
 import type { ClickHouseExecutor } from './index.js'
 
-/**
- * Throws an error with code `index_granularity_mismatch` (the JSON error
- * envelope's `code`) when the server's MergeTree
- * `index_granularity` default is not `configured`. When the server cannot be
- * asked (no grant on system.merge_tree_settings, an executor that cannot run
- * the query), nothing is checked and the command goes on; `--debug` logs why.
- */
+/** Checks nothing when the server cannot be asked (no grant on system.merge_tree_settings); `--debug` logs why. */
 export async function assertServerIndexGranularity(db: ClickHouseExecutor, configured: number): Promise<void> {
 	const onUnavailable = (reason: string) =>
 		getLogger(['chkit', 'config']).debug(`index_granularity default not checked: ${reason}`)
@@ -29,12 +23,7 @@ export async function assertServerIndexGranularity(db: ClickHouseExecutor, confi
 	if (server !== configured) throw mismatchError(server, configured)
 }
 
-/**
- * A server whose `<merge_tree><index_granularity>` differs from the value
- * chkit assumes (`clickhouse.indexGranularity`, 8192 by default). Tables
- * created without the setting store the server's value, so chkit would report
- * drift, plan their recreation, or strand a cutover (#466).
- */
+/** Tables created without the setting store the server's default, so chkit would plan their recreation. */
 function mismatchError(server: number, configured: number): Error {
 	return Object.assign(
 		new Error(

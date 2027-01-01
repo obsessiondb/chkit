@@ -8,7 +8,6 @@ describe('@chkit/clickhouse listSchemaObjects e2e', () => {
     const executor = createLiveExecutor(env)
     const database = env.clickhouseDatabase
     const prefix = createPrefix('list_objects')
-    // The old filter, LIKE '_chkit_%', also hid this name: `_` matches any character.
     const kept = `x${prefix}t`
     const hidden = `_${prefix}t`
     try {
@@ -43,8 +42,7 @@ test('refresh backing tables are hidden only for an owning MV in the same databa
     const [{ uuid }] = await db.query<{ uuid: string }>(`SELECT toString(uuid) AS uuid FROM system.tables WHERE database='${database}' AND name='mv'`)
     const inner = `.inner_id.${uuid}`
     const temporary = `.tmp.inner_id.${uuid}`
-    // A stale replacement table can outlive a refresh. Use its exact name,
-    // with a real owning MV, without depending on the refresh's timing.
+    // A stale replacement table can outlive a refresh.
     await db.command(`SYSTEM STOP VIEW ${quoteIdent(database)}.mv`)
     await db.command(`CREATE TABLE IF NOT EXISTS ${quoteIdent(database)}.${quoteIdent(temporary)} (id UInt64) ENGINE=Memory`)
     const orphan = '.tmp.inner_id.00000000-0000-0000-0000-000000000001'

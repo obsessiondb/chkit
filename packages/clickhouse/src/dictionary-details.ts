@@ -5,7 +5,7 @@ import { decodeSQL, storedSQL, type StoredSQL } from './sql-transport.js'
 export interface IntrospectedDictionary {
   database: string
   name: string
-  /** The `CREATE DICTIONARY` statement as ClickHouse stores it, with secrets shown as `[HIDDEN]`. */
+  /** Secrets read as `[HIDDEN]`. */
   createQuery: string
 }
 
@@ -16,10 +16,8 @@ interface SystemDictionaryRow {
 }
 
 /**
- * The dictionaries in `databases`, with the statement ClickHouse stores for
- * each. Read from `system.tables`, not `system.dictionaries`: the latter shows
- * an empty source and layout until the dictionary first loads. A table with
- * `ENGINE = Dictionary(...)` has the same engine name and is left out.
+ * Not `system.dictionaries`: it shows an empty source and layout until the dictionary first loads.
+ * A table with `ENGINE = Dictionary(...)` has the same engine name and is left out.
  */
 export async function listDictionaryDetails(
   executor: Pick<ClickHouseExecutor, 'query'>,

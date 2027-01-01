@@ -26,7 +26,6 @@ async function loadCodegenDefinitions(
 ): Promise<SchemaDefinition[]> {
   const selectedTables = scope?.enabled ? new Set(scope.matchedTables) : undefined
   const definitions = await loadSchemaDefinitions(config.schema, { cwd, metaDir: config.metaDir, selectedTables })
-  // A new inferred table outside this scope has no previous type to emit.
   return definitions.filter((def) => !selectedTables || def.kind !== 'table' || !def.inferredColumns
     || def.columns.length > 0 || selectedTables.has(`${def.database}.${def.name}`))
 }
@@ -266,7 +265,7 @@ export function createCodegenPlugin(options: CodegenPluginOptions = {}): Codegen
     ],
     hooks: {
       onConfigLoaded() {
-        // Validation happens at command dispatch via command.optionsSchema.
+        // Options are validated at command dispatch.
       },
       async onCheck({ config: appConfig, configPath, options: effectiveOptions, tableScope }) {
         const configDir = resolve(configPath, '..')

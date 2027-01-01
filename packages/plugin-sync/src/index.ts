@@ -4,11 +4,7 @@ export { fullSync, timestampWindow, cursorState, type TimestampRange, type Times
 export { paginate, type Page } from './paginate.js'
 export { simpleLoader } from './loader.js'
 export { stagedLoader, type StagedLoaderOptions, type StagedLoaderExecutor } from './staged-loader.js'
-/**
- * - Create a stateless SQL executor for stagedLoader; pin it to one server.
- * - Reuse the same object for staged writers; its owner must close it.
- * - Wire publication and journal to the same target; CLI --config neither rebinds nor closes it.
- */
+/** Pin it to one server and share it between staged writers; the owner must close it. `--config` does not rebind it. */
 export { createStatelessClickHouseExecutor as createStagedLoaderExecutor } from '@chkit/clickhouse'
 export { ingestionColumns, rawTable, rawRows, createClickHouseDestination, type RawRow } from './destination.js'
 export { createClickHouseJournal, type ClickHouseJournalOptions } from './journal.js'

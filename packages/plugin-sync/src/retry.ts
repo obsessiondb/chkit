@@ -20,10 +20,7 @@ interface AttemptEnv {
   onRetry: (context: RetryContext, retryAfterMs: number | undefined) => Promise<void> | void
 }
 
-/**
- * p-retry owns retry budgets and backoff; this adapter adds failure classification.
- * Publish Retry-After while holding the permit, before a sibling can enter.
- */
+/** Retry-After is published while holding the permit, before a sibling can enter. */
 export function runAttempt<T>(
   operation: (attemptNumber: number) => Promise<T>,
   policy: RetryOptions,

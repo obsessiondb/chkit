@@ -1,21 +1,4 @@
 #!/usr/bin/env bun
-/**
- * Starts the test stack in test/infra (ClickHouse + Redpanda) and waits until
- * it is healthy. Every test script that needs the stack runs this first, so a
- * fully cached `turbo run test` starts no Docker. Test tasks start in
- * parallel: the first one starts the stack under a lock, the others wait for
- * it and find it current: both services healthy and running the configuration
- * the compose file describes now, so a changed image or setting recreates its service.
- * A service whose bind-mounted files no longer match
- * the checkout's is recreated too: a single-file bind mount follows the inode,
- * and git replaces a file it changes, so the container would keep the old file
- * or lose it (ClickHouse then drops that config on its next reload).
- * CHKIT_TEST_PORT selects the port and compose project (default 8123 /
- * chkit-test), and CHKIT_TEST_CLICKHOUSE the ClickHouse version.
- *
- * CHKIT_TEST_STACK=external says that machine already runs the stack's servers
- * itself (Codex Cloud, which has no Docker), so there is nothing to start.
- */
 import { readFileSync } from 'node:fs'
 import { open, readFile, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -58,11 +41,7 @@ async function ensureStack(): Promise<number> {
 	return await startStack(stale)
 }
 
-/**
- * Services that are not healthy, or whose config hash is not the one `compose up`
- * would give them now; both when Docker does not answer. `compose ps` prints an array or one object per line, depending on
- * its version.
- */
+/** `compose ps` prints an array or one object per line, depending on its version. */
 function outdatedServices(): string[] {
 	const names = ['clickhouse', 'kafka']
 	const hashes = Bun.spawnSync([...compose, 'config', '--hash', '*'], {
@@ -98,12 +77,7 @@ function outdatedServices(): string[] {
 	})
 }
 
-/**
- * Services whose bind-mounted files, read inside the running container, differ
- * from the checkout's files or are missing there. `cat` failing inside the
- * container exits 97; any other failure is the probe's own (Docker unreachable,
- * container gone) and recreates nothing.
- */
+/** A single-file bind mount follows the inode, and git replaces a file it changes, so the container keeps the old file. */
 function servicesWithStaleMounts(): string[] {
 	const config = Bun.spawnSync([...compose, 'config', '--format', 'json'], {
 		cwd: root,
@@ -145,9 +119,7 @@ function servicesWithStaleMounts(): string[] {
 		.map(([name]) => name)
 }
 
-/**
- * Creates `services` anew. Their data volumes go too: an older ClickHouse cannot read what a newer one wrote.
- */
+/** The data volumes go too: an older ClickHouse cannot read what a newer one wrote. */
 async function startStack(services: string[]): Promise<number> {
 	await Bun.spawn([...compose, 'rm', '-fsv', ...services], options).exited
 	const up = await Bun.spawn(
@@ -155,9 +127,7 @@ async function startStack(services: string[]): Promise<number> {
 		options,
 	).exited
 	if (up !== 0) return up
-	// A fresh server creates system.query_log and the other log tables on its first
-	// flush, a second or two after it is healthy. Flush now so a test that reads them
-	// right away does not fail with UNKNOWN_TABLE.
+	// A fresh server creates system.query_log only on its first flush, seconds after it is healthy.
 	return await Bun.spawn(
 		[
 			...compose,
@@ -174,7 +144,6 @@ async function startStack(services: string[]): Promise<number> {
 	).exited
 }
 
-/** An exclusive lock file holding the owner's pid; a lock whose owner is gone is taken over. */
 async function acquireLock(): Promise<void> {
 	for (;;) {
 		try {

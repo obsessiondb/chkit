@@ -23,10 +23,7 @@ const TRANSIENT_NETWORK_CODES = new Set([
   'UND_ERR_BODY_TIMEOUT',
 ])
 
-/**
- * Canonical boundary for fetch-based readers when `response.ok` is false.
- * Keeps normalized HTTP facts plus the original Response for raw inspection.
- */
+/** For fetch-based readers when `response.ok` is false. */
 export class HttpError extends Error {
   readonly status: number
   readonly statusText: string
@@ -57,7 +54,7 @@ export class HttpError extends Error {
     })
   }
 
-  /** A failure a provider reports inside a successful response, as the HTTP status it means. */
+  /** For a failure the provider reports inside a successful response. */
   static withStatus(response: Response, status: number, options: { body?: string; retryAfterMs?: number } = {}): HttpError {
     return new HttpError(response, {
       status,
@@ -97,7 +94,6 @@ export class RequestError extends Error {
   }
 }
 
-// Keep the original exception available to a reader without persisting transport diagnostics.
 export function markTransportError(error: unknown) {
   if (typeof error === 'object' && error !== null) transportErrors.add(error)
 }
@@ -109,7 +105,7 @@ export function runtimeFailure(cause: unknown): unknown {
   return cause
 }
 
-/** Executor-owned failure that always preserves the exact thrown value. */
+/** `cause` is the exact thrown value. */
 export class FetchFailure extends Error {
   readonly classification: FailureClass
   override readonly cause: unknown
@@ -134,14 +130,13 @@ export function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** Cancellation is authoritative over whatever the failure looks like. */
 export function classifyFailure(cause: unknown, signal?: AbortSignal): FailureClass {
   if (signal?.aborted) return { kind: 'cancelled' }
   for (const error of causeChain(cause)) {
     if (error instanceof RequestError) return error.classification
     if (error instanceof HttpError) return classifyStatus(error)
     if ('code' in error && typeof error.code === 'string' && TRANSIENT_NETWORK_CODES.has(error.code)) return { kind: 'transient' }
-    // A request's own timeout/abort does not cancel the ingestion execution.
+    // A request's own timeout or abort does not cancel the ingestion.
     if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) return { kind: 'transient' }
   }
   return { kind: 'unknown' }
@@ -183,7 +178,7 @@ function limitBody(text: string): string {
   return text.length > DIAGNOSTIC_BODY_LIMIT ? `${text.slice(0, DIAGNOSTIC_BODY_LIMIT)}…` : text
 }
 
-// Query strings may carry API keys; keep only origin and path in diagnostics.
+// Query strings may carry API keys.
 function redactUrl(url: string): string {
   try {
     const parsed = new URL(url)

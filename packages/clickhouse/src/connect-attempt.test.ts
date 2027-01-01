@@ -19,7 +19,7 @@ describe('connect limit per address', () => {
   beforeAll(async () => {
     server = http.createServer((req, res) => {
       req.resume().on('end', () => {
-        // The first INSERT is told its database is missing, which sends it again without one.
+        // A missing database makes the client send the INSERT again without one.
         const missing = new URL(req.url ?? '/', 'http://localhost').searchParams.get('database') === 'missing'
         res.writeHead(missing ? 404 : 200).end(missing ? 'Code: 81. DB::Exception: Database missing does not exist. (UNKNOWN_DATABASE)' : '')
       })

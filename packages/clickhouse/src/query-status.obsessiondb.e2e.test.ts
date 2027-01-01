@@ -19,7 +19,7 @@ describe('@chkit/clickhouse queryStatus e2e (#436)', () => {
         (found) => found.status === 'finished',
         { timeoutMs: 60_000 },
       )
-      // A UInt64 column of 1000 rows is 8000 bytes.
+      // 1000 rows of one UInt64 column.
       expect(status).toEqual({
         status: 'finished',
         writtenRows: 1000,
@@ -32,10 +32,6 @@ describe('@chkit/clickhouse queryStatus e2e (#436)', () => {
     }
   }, 120_000)
 
-  // #767: a statement the server rejected before it started is logged as
-  // ExceptionBeforeStart. Only a caller whose id names one attempt alone asks
-  // for it: backfill reuses chunk ids, and an old rejection must not read as
-  // the outcome of a later attempt of the same id.
   test('counts an ExceptionBeforeStart entry only when asked to', async () => {
     const env = getLiveEnv()
     const executor = createLiveExecutor(env)

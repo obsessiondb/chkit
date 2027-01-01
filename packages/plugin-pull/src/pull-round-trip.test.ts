@@ -4,9 +4,6 @@ import type { ClickHouseExecutor, IntrospectedTable } from '@chkit/clickhouse'
 
 import { createPullPlugin, PullSchema } from './index.js'
 
-// pull leaves out chkit's own journal and keeps every setting the server
-// stores; generate canonicalizes them, so pull then generate plans nothing (#466).
-
 function introspected(name: string, engine: string, settings: Record<string, string>): IntrospectedTable {
   return {
     database: 'app',
@@ -67,12 +64,10 @@ describe('@chkit/plugin-pull round trip', () => {
       introspected('self_hosted_s3', 'MergeTree', { storage_policy: "'s3'" }),
     ])
     const block = (name: string) => content.slice(content.indexOf(`name: "${name}"`), content.indexOf('})', content.indexOf(`name: "${name}"`)))
-    // A setting that cannot be altered in place says so.
     expect(block('local_t')).toContain('index_granularity: "8192", // read-only: a change recreates the table (DROP + CREATE, or --cutover)')
     expect(block('local_t')).toContain('merge_with_ttl_timeout: "3600",\n')
     expect(block('shared_t')).toContain('index_granularity: "4096", // read-only')
     expect(block('shared_t')).toContain(`storage_policy: "'s3'", // set by ObsessionDB on every Shared table; it cannot change`)
-    // An 's3' policy a self-hosted server defines is an ordinary setting.
     expect(block('self_hosted_s3')).toContain(`storage_policy: "'s3'",\n`)
   })
 

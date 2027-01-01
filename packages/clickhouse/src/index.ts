@@ -64,7 +64,6 @@ export interface QueryStatus {
 	elapsedMs?: number
 	durationMs?: number
 	error?: string
-	/** A failure the server logged before the query started (ExceptionBeforeStart). */
 	beforeStart?: boolean
 }
 
@@ -72,19 +71,14 @@ export interface QueryStatusOptions {
 	afterTime?: string
 	everyReplica?: boolean
 	runningOnly?: boolean
-	/**
-	 * Count an ExceptionBeforeStart entry (a statement the server rejected) as
-	 * the query's failure. Only for an id that names one attempt alone (#767):
-	 * a reused id can find an earlier attempt's entry.
-	 */
+	/** Only for an id that names one attempt: a reused id can find an earlier attempt's entry. */
 	includeBeforeStart?: boolean
 }
 
 export interface SubmitOptions {
-	/** Aborts the request, also one not sent yet (#767). */
+	/** Aborts the request, also one not sent yet. */
 	signal?: AbortSignal
-	/** Asked as the request is created, so a stopped caller knows no send of it starts
-	 *  afterwards (#765). Only honoured by an executor with `submitSendsOnce`. */
+	/** Only honoured by an executor with `submitSendsOnce`. */
 	admission?: SubmitAdmission
 }
 
@@ -93,16 +87,11 @@ export type { ClickHouseSettings }
 export interface ClickHouseInsertParams<T extends Record<string, unknown>> {
 	table: string
 	values: T[]
-	/** Encode rows through a stream instead of joining an entire INSERT into one string. */
+	/** Encodes rows through a stream instead of one string. */
 	stream?: boolean
 	compressed?: boolean
-	/** Per-insert settings, e.g. a stable `insert_deduplication_token`. */
 	settings?: ClickHouseSettings
-	/**
-	 * Explicit INSERT column list as SQL identifiers (quote names that need it).
-	 * Required to supply EPHEMERAL inputs: without it ClickHouse treats their
-	 * keys as unknown fields and silently drops them.
-	 */
+	/** INSERT column list as SQL identifiers. Required for EPHEMERAL inputs: ClickHouse silently drops their keys otherwise. */
 	columns?: string[]
 }
 
@@ -123,7 +112,6 @@ export interface ClickHouseJsonQueryResult<
 export type ObservableSystemTable = 'processes' | 'query_log'
 
 /** Control proofs require fresh, complete results rather than cached or truncated data. */
-/** One `system.query_log` entry of a query id, newest first. */
 export interface QueryLogRow {
 	type: string
 	written_rows: number | string
@@ -131,26 +119,20 @@ export interface QueryLogRow {
 	query_duration_ms: number | string
 	exception: string
 	exception_code?: number | string
-	/** The server that logged it: a fan-out that lists a node twice returns its entries twice. */
+	/** A fan-out that lists a node twice returns its entries twice. */
 	server?: string
 	event_at?: string
 }
 
-// QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING: a second delivery of the id, rejected
-// while the first runs. It says nothing about that first one.
+// QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING: says nothing about the delivery that is running.
 const SAME_ID_RUNNING = 216
 
 /**
- * The outcome query_log records for a query id, from its entries newest
- * first (#767). A QueryFinish, then an ExceptionWhileProcessing, outranks an
- * ExceptionBeforeStart, which a rejected duplicate delivery logs early; and
- * that rejection is never the query's own failure. Two terminal entries (a
- * redelivered request that ran twice) leave the outcome unknown: one of them
- * may have applied part of its writes.
+ * A rejected duplicate delivery logs an ExceptionBeforeStart, which is never the query's own failure.
+ * Two terminal entries mean a request ran twice, and one may have applied part of its writes: the outcome is unknown.
  */
 export function queryLogOutcome(rows: readonly QueryLogRow[]): QueryStatus {
-	// Each entry once per server: one node the cluster lists twice is not a
-	// second run.
+	// A node the cluster lists twice is not a second run.
 	const entries = new Set(rows.filter((row) => !isSameIdRunning(row)).map((row) => `${row.server}|${row.type}|${row.event_at}|${row.exception}`))
 	if (entries.size > 1) return { status: 'unknown' }
 	const finished = rows.find((row) => row.type === 'QueryFinish')
@@ -201,22 +183,19 @@ export interface QueryControlOptions {
 
 export interface ClickHouseExecutor {
 	command(sql: string, settings?: ClickHouseSettings): Promise<void>
-	/** Optional capability: check before each command attempt, including an internal retry. */
+	/** Runs `check` before each command attempt, including an internal retry. */
 	commandGuarded?(sql: string, check: () => void, settings?: ClickHouseSettings): Promise<void>
-	/** Native capability: durably assign a fresh id before each physical command attempt. */
+	/** `beforeAttempt` must durably assign a fresh id before each attempt is sent. */
 	commandTracked?(sql: string, check: () => void, beforeAttempt: () => Promise<string>, settings?: ClickHouseSettings): Promise<void>
-	/** Native control connection with a bounded request, including response consumption. */
+	/** `timeoutMs` covers reading the response too. */
 	queryControl?<T>(sql: string, timeoutMs: number, options?: QueryControlOptions): Promise<T[]>
-	/** Declared cluster used for strict cancellation coverage; never inferred from failed discovery. */
+	/** Never inferred from failed discovery. */
 	readonly queryControlCluster?: string
-	/** Rows as JSON objects. A number a double cannot hold exactly (an integer
-	 *  beyond 2^53, a Decimal with more than 15 digits) arrives as a string of
-	 *  its digits. */
+	/** A number a double cannot hold exactly arrives as a string of its digits. */
 	query<T>(sql: string, settings?: ClickHouseSettings): Promise<T[]>
-	/** Read the single SQL column of EXPLAIN SYNTAX without JSON UTF-8 substitution. */
+	/** Reads EXPLAIN SYNTAX without JSON's UTF-8 substitution. */
 	explainSyntax?(query: string): Promise<string>
-	/** Rows as `query` decodes them, in batches as the response arrives, so a
-	 *  large result is never held whole. */
+	/** As `query`, in batches as the response arrives. */
 	queryBatches?<T>(sql: string, settings?: ClickHouseSettings): AsyncIterable<T[]>
 	queryJson?<T extends Record<string, unknown>>(
 		sql: string,
@@ -228,57 +207,34 @@ export interface ClickHouseExecutor {
 	listSchemaObjects(databases?: string[]): Promise<SchemaObjectRef[]>
 	listTableDetails(databases: string[], qualifiedNames?: ReadonlySet<string>): Promise<IntrospectedTable[]>
 
-	/** Submit a query asynchronously. ClickHouse accepts the query and processes it server-side.
-	 *  Returns immediately without waiting for completion.
-	 *  @param sql - The SQL to execute
-	 *  @param queryId - Optional deterministic query_id (useful for resumability). Auto-generated if omitted.
-	 *  @param settings - Optional ClickHouse settings sent with the query.
-	 *  @param options - `signal` aborts the request (#767); `admission` is asked as the request is
-	 *    created (see `SubmitAdmission`), only honoured by an executor with `submitSendsOnce`.
-	 *  @returns The query_id assigned to this query. */
+	/** Returns the query id without waiting for completion. `queryId` is generated when omitted. */
 	submit(sql: string, queryId?: string, settings?: ClickHouseSettings, options?: SubmitOptions): Promise<string>
 
-	/** Set when `submit` sends its request once, never resending it under the same query id,
-	 *  and asks `options.admission` as the request is created (#765). Backfill proves a failure only
-	 *  for an attempt sent this way. */
+	/** Set when `submit` sends its request once. Backfill proves a failure only for an attempt sent this way. */
 	readonly submitSendsOnce?: boolean
 
-	/** Check the status of a previously submitted query.
-	 *  Checks system.processes first (running?), then system.query_log (finished/failed?).
-	 *  On a multi-replica target (see `resolveReplicaFanout`) both are read on every replica,
-	 *  because the query runs on whichever replica received it.
-	 *  @param queryId - The query_id returned by submit()
-	 *  @param options.afterTime - Only consider query_log entries for queries started at or after this ISO timestamp.
-	 *    Useful when resubmitting with the same query_id to ignore stale entries from previous attempts.
-	 *  @param options.everyReplica - Fail when a replica cannot be read instead of skipping it, so a
-	 *    status other than 'running' means that no replica runs the query. Polls leave it unset and
-	 *    keep going while a replica is unavailable.
-	 *  @param options.runningOnly - Read only system.processes, so the status is 'running' or 'unknown'.
-	 *    A server creates system.query_log on its first log flush, so a fresh one has none yet. */
+	/**
+	 * `afterTime` is an ISO timestamp; older query_log entries are ignored, e.g. of an earlier attempt with the same id.
+	 * `everyReplica` fails when a replica cannot be read: only then does a status other than 'running' prove no replica runs it.
+	 * `runningOnly` skips system.query_log, which a fresh server does not have until its first log flush.
+	 */
 	queryStatus(queryId: string, options?: QueryStatusOptions): Promise<QueryStatus>
 
-	/** Optional capability: FROM-clause source for cluster-aware system table polling.
-	 *  Native executors return `clusterAllReplicas(...)` when `clickhouse.cluster` is set.
-	 *  Other executors may omit this and keep local `system.*` tables. */
+	/** The FROM source of a system table, `clusterAllReplicas(...)` when `clickhouse.cluster` is set. */
 	systemTableSource?(table: ObservableSystemTable): string
 
-	/** Optional capability: whether the user may change settings, which a readonly = 1
-	 *  user may not. Native executors look it up once, with their first read. */
+	/** False for a readonly = 1 user. */
 	canChangeSettings?(): Promise<boolean>
 
-	/** Optional capability: a new executor to the same target without an HTTP session,
-	 *  for requests sent while one of this executor's requests is in flight (ClickHouse
-	 *  runs one query at a time per session). The caller closes it. Executors without
-	 *  a session omit it and take concurrent requests themselves. */
+	/**
+	 * A new executor without an HTTP session, for concurrent requests: ClickHouse runs one query at a time per session.
+	 * The caller closes it. An executor without a session omits this.
+	 */
 	openConcurrent?(): ClickHouseExecutor
 
 	close(): Promise<void>
 }
 
-/**
- * Resolve the system table expression used for async query observation.
- * Prefers `executor.systemTableSource` when present; otherwise local `system.<table>`.
- */
 export function observableSystemTable(
 	executor: Pick<ClickHouseExecutor, 'systemTableSource'>,
 	table: ObservableSystemTable,
@@ -290,7 +246,7 @@ export interface SchemaObjectRef {
 	kind: 'table' | 'view' | 'materialized_view' | 'dictionary'
 	database: string
 	name: string
-	/** `system.tables.comment`, as ClickHouse decoded it; `''` when there is none. */
+	/** `''` when there is none. */
 	comment: string
 }
 
@@ -409,10 +365,10 @@ export function normalizeColumnFromSystemRow(
 		throw new Error(`Unsupported column default kind: ${defaultKind}`)
 	}
 	if (row.default_expression && defaultKind) {
-		// Preserve whitespace inside SQL string literals when pulling expressions.
+		// Only trimmed: whitespace inside SQL string literals must stay.
 		defaultValue = row.default_expression.trim()
 	}
-	// A bare EPHEMERAL column reads back as its synthesized default.
+	// A bare EPHEMERAL column reads back with a synthesized default.
 	if (defaultKind === 'EPHEMERAL' && defaultValue !== undefined && isSyntheticEphemeralDefault(String(defaultValue))) {
 		defaultValue = undefined
 	}
@@ -436,13 +392,7 @@ type ParsedIndexShape = SkipIndexDefinition extends infer Index
 		: never
 	: never
 
-/**
- * Maps `system.data_skipping_indices.type_full` onto the structured DSL shape.
- * A type chkit has no structured form for, or arguments that do not fit one
- * (`set` without a row limit, an unknown text parameter, a newer vector
- * similarity option), become a raw index carrying `type_full` verbatim, so pull
- * and drift never rewrite an index into a different one.
- */
+/** A type that does not fit the structured form becomes a raw index, so pull and drift never rewrite it into another one. */
 function parseIndexType(value: string): ParsedIndexShape {
 	const match = value.match(/^(\w+)\((.*)\)$/s)
 	const baseName = match?.[1] ?? value.trim()
@@ -488,7 +438,6 @@ function parseIndexType(value: string): ParsedIndexShape {
 	}
 }
 
-/** Numeric arguments, or none when any argument is not a plain number. */
 function splitArgs(args: string): number[] {
 	const parts = args.split(',').map((part) => part.trim())
 	if (parts.some((part) => !/^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(part))) return []
@@ -496,12 +445,8 @@ function splitArgs(args: string): number[] {
 }
 
 /**
- * The `add_minmax_index_for_*` settings make ClickHouse create hidden
- * `auto_minmax_index_<column>` skip indexes. They show in
- * system.data_skipping_indices but not in the table's CREATE, and recreating
- * the table with them fails (reserved name), so pull and drift leave them out
- * (#466). A user index of that name, allowed while those settings are off,
- * appears in the CREATE and is kept.
+ * `add_minmax_index_for_*` settings create hidden indexes with a reserved name, which are not in the table's CREATE.
+ * A user index of that name is, and is kept.
  */
 function isServerGeneratedIndex(name: string, createTableQuery: string | undefined): boolean {
 	if (!name.startsWith(AUTO_MINMAX_INDEX_PREFIX)) return false
@@ -516,10 +461,9 @@ export function normalizeIndexFromSystemRow(
 	const expression = parsed.type === 'text' ? normalizeTextIndexSQL(row.expr) : normalizeStoredSQL(row.expr)
 	return {
 		name: row.name,
-		// ObsessionDB keeps the parentheses chkit renders around the expression
-		// (`(s)`), stock ClickHouse stores `s`; read back the stock form (#512).
+		// ObsessionDB keeps the parentheses chkit renders (`(s)`); stock ClickHouse stores `s`.
 		expression: stripWrappingParens(expression),
-		// UInt64 arrives as a JSON string when the server quotes 64-bit integers.
+		// A string when the server quotes 64-bit integers.
 		granularity: Number(row.granularity),
 		...parsed,
 	}
@@ -607,13 +551,7 @@ const NETWORK_ERROR_LABELS: Record<string, string> = {
 	ENETUNREACH: 'network unreachable',
 }
 
-/**
- * Some @clickhouse/client and Node versions surface a network failure with the
- * reason only in the message (the `.code` is stripped), so a bare match on
- * `.code` misses them and the raw library string leaks. Recover the label from
- * the message as a fallback — e.g. a typo'd host that yields a `getaddrinfo
- * ENOTFOUND` / "Was there a typo" string.
- */
+/** Some @clickhouse/client and Node versions give the failure only in the message, with no `.code`. */
 const NETWORK_MESSAGE_PATTERNS: Array<[RegExp, string]> = [
 	[/ENOTFOUND|getaddrinfo|EAI_AGAIN|Was there a typo/i, 'host not found'],
 	[/ECONNREFUSED/i, 'connection refused'],
@@ -634,10 +572,7 @@ function networkLabelFromError(error: Error): string | undefined {
 	return undefined
 }
 
-/**
- * What each address of the host answered, e.g. `: IPv4 ETIMEDOUT, IPv6 ENETUNREACH`, or '' when the label says it all.
- * Bun reports an address with no route as ECONNREFUSED, not ENETUNREACH.
- */
+/** Bun reports an address with no route as ECONNREFUSED, not ENETUNREACH. */
 function connectAttempts(error: Error): string {
 	if (!(error instanceof AggregateError)) return ''
 	if (new Set(error.errors.map((attempt: NodeJS.ErrnoException) => attempt.code)).size < 2) return ''
@@ -647,12 +582,7 @@ function connectAttempts(error: Error): string {
 	return `: ${attempts.join(', ')}`
 }
 
-/**
- * ClickHouse reports a wrong/missing password with server-side error codes 194
- * (REQUIRED_PASSWORD) or 516 (AUTHENTICATION_FAILED) and a multi-line message
- * that includes Cloud reset URLs and on-disk users.d/ paths — noise that reads
- * as a leaked internal error to someone who just fat-fingered a password.
- */
+/** 194 (REQUIRED_PASSWORD) or 516 (AUTHENTICATION_FAILED). */
 function isAuthError(error: Error): boolean {
 	const code = String((error as { code?: unknown }).code ?? '')
 	const type = String((error as { type?: unknown }).type ?? '')
@@ -661,11 +591,6 @@ function isAuthError(error: Error): boolean {
 	return /authentication failed/i.test(error.message)
 }
 
-/**
- * Builds a clean, user-facing message for a connection-time error, or returns
- * `undefined` when the error is not one we recognize (caller rethrows as-is).
- * Pure so it can be unit-tested without catching thrown errors.
- */
 export function formatConnectionError(
 	error: unknown,
 	url: string,
@@ -674,7 +599,7 @@ export function formatConnectionError(
 	if (!(error instanceof Error)) return undefined
 	const shownUrl = urlWithoutCredentials(url)
 	if (isAuthError(error)) {
-		// A user in the URL is the one the client signs in as (see credentialOptions).
+		// The client signs in as the user in the URL, when it has one.
 		const user = urlUsername(url) || username
 		const who = user ? `user "${user}"` : 'the configured user'
 		return `Authentication failed for ${who} at ${shownUrl}. Check CLICKHOUSE_USER / CLICKHOUSE_PASSWORD.`
@@ -693,12 +618,10 @@ export function formatConnectionError(
 	return undefined
 }
 
-/** The URL without its `user:password@` part, for messages and logs. */
 export function urlWithoutCredentials(url: string): string {
 	return url.replace(/^([a-z][a-z\d+.-]*:\/\/)[^/?#]*@/i, '$1')
 }
 
-/** The user set in the URL, decoded as `@clickhouse/client` does, or '' when it sets none. */
 function urlUsername(url: string): string {
 	if (!URL.canParse(url)) return ''
 	const username = new URL(url).username
@@ -716,10 +639,7 @@ export function wrapConnectionError(error: unknown, url: string, username?: stri
 	throw error
 }
 
-/**
- * A submit that provably never sent its request (#800): its TCP connect was
- * refused, or its host name did not resolve. The server never saw the query.
- */
+/** The connect was refused or the host name did not resolve, so the server never saw the query. */
 export class SubmitNotSentError extends Error {
 	readonly submitNotSent = true
 	constructor(message: string, options?: ErrorOptions) {
@@ -732,13 +652,7 @@ export function isSubmitNotSentError(error: unknown): boolean {
 	return error instanceof Error && (error as { submitNotSent?: unknown }).submitNotSent === true
 }
 
-/**
- * Whether a request failed before it wrote a byte (#800). Only the socket's
- * own connect failing with ECONNREFUSED, or the host lookup failing, shows
- * that: a request is written only once its socket connected, and a socket
- * reused from the pool neither looks up nor connects. A reset, a timeout or
- * an HTTP response may follow a request the server read.
- */
+/** Only ECONNREFUSED or a failed host lookup proves this: a reset, a timeout or a response may follow a request the server read. */
 export function failedBeforeSending(error: unknown): boolean {
 	if (!(error instanceof Error)) return false
 	// Node's connect to every address of a host (autoSelectFamily).
@@ -756,13 +670,6 @@ export function isUnknownDatabaseError(error: unknown): boolean {
 	return String(error.code) === '81'
 }
 
-/**
- * Thrown when a ClickHouse query failed mid-flight after the server already
- * committed an HTTP 200 response by emitting progress headers. In that
- * scenario the error is reported via the `x-clickhouse-exception-code`
- * response header rather than as an HTTP error — @clickhouse/client does not
- * surface it as a thrown error, so we must detect it ourselves and throw.
- */
 export class ClickHouseStreamedException extends Error {
 	readonly code: string
 	readonly exceptionTag: string | undefined
@@ -788,12 +695,7 @@ export class ClickHouseStreamedException extends Error {
 	}
 }
 
-/**
- * Throws if the response carries a non-zero `x-clickhouse-exception-code`
- * header. This happens when ClickHouse sends progress headers (committing
- * HTTP 200) and then the query errors out — the error is reported in
- * headers, not by HTTP status, and @clickhouse/client does not raise it.
- */
+/** ClickHouse can send progress headers with HTTP 200 and then fail; @clickhouse/client does not raise that error. */
 export function assertStreamedQuerySucceeded(input: {
 	response_headers: Record<string, string | string[] | undefined> | undefined
 	query_id: string
@@ -882,42 +784,29 @@ function logProfiling(
 	})
 }
 
-// Sent with every request. wait_end_of_query is an HTTP parameter, not a
-// setting, so a readonly = 1 user, who cannot change any setting, can send it
-// too (#402).
+// wait_end_of_query is an HTTP parameter, not a setting, so a readonly = 1 user can send it.
 const DEFAULT_CLICKHOUSE_SETTINGS: ClickHouseSettings = {
 	wait_end_of_query: 1,
 }
 
-// Progress headers keep a long query's connection alive through proxies with
-// an idle timeout (often 60 s), since wait_end_of_query holds back the body.
-// Node and Bun reject a response once its headers pass ~16 KB, which the
-// default 100 ms interval reaches after about 10 s, so send one every 30 s.
+// Progress headers keep a long query alive through proxies with an idle timeout.
+// Node and Bun reject a response once its headers pass ~16 KB, which the default 100 ms interval reaches in about 10 s.
 const PROGRESS_SETTINGS: ClickHouseSettings = {
 	send_progress_in_http_headers: 1,
 	http_headers_progress_interval_ms: '30000',
 }
 
-// A write is stored when it returns: no asynchronous INSERT, and one that a
-// table's own async_insert setting still makes asynchronous waits for its
-// flush (#790). These are defaults: a caller's own value of either is sent as
-// written. They go after the caller's other settings, since the server
-// applies a request's settings in order and a settings profile among them
-// would otherwise change them.
+// Sent last: the server applies settings in order, and a settings profile among them would change these.
 function withDurableInsertSettings(settings: ClickHouseSettings | undefined): ClickHouseSettings {
 	const { async_insert, wait_for_async_insert, ...rest } = settings ?? {}
 	return { ...rest, async_insert: async_insert ?? 0, wait_for_async_insert: wait_for_async_insert ?? 1 }
 }
 
-// Sent with writes only (command and insert): stored writes, and progress
-// headers that keep a long migration's connection alive.
 function writeSettings(settings: ClickHouseSettings | undefined): ClickHouseSettings {
 	return withDurableInsertSettings({ ...PROGRESS_SETTINGS, ...settings })
 }
 
-// Client 1.26 sends default_format in the URL. With wait_end_of_query=1,
-// ClickHouse 24.3 can then return an empty error body, losing the server code.
-// Put FORMAT in the SQL and keep the driver's ResultSet decoding and close().
+// With default_format in the URL and wait_end_of_query=1, ClickHouse 24.3 can return an empty error body.
 type ReadFormat = 'JSON' | 'JSONStrings' | 'JSONEachRow'
 
 async function execRead(client: ClickHouseClient, sql: string, format: ReadFormat | 'TabSeparatedRaw', options: BaseQueryParams) {
@@ -947,8 +836,7 @@ async function readResult<F extends ReadFormat>(
 	return ResultSet.instance({ ...result, format, log_error: () => {} })
 }
 
-// A readonly = 1 user cannot change any setting: ClickHouse rejects a query
-// that carries one with READONLY (164). readonly = 2 allows them.
+// ClickHouse rejects any query of a readonly = 1 user that carries a setting; readonly = 2 allows them.
 async function canChangeSettings(client: ClickHouseClient): Promise<boolean> {
 	const result = await readResult(client, {
 		query: "SELECT getSetting('readonly') AS readonly",
@@ -958,23 +846,13 @@ async function canChangeSettings(client: ClickHouseClient): Promise<boolean> {
 	return Number(row.readonly) !== 1
 }
 
-// chkit emits its own clean, one-line connection errors (see wrapConnectionError).
-// The built-in @clickhouse/client DefaultLogger defaults to WARN since v1.18, which
-// logs the full raw server remediation blurb to stderr on any connection ERROR and
-// would otherwise leak it past our clean message. Owning the level (OFF) silences it
-// independent of the resolved client version, since the client does `level ?? DEFAULT`.
+// The client's own logger would print the raw server error to stderr.
 const SILENT_CLIENT_LOG = { level: ClickHouseLogLevel.OFF }
 
-// @clickhouse/client uses socket.setTimeout under the hood, which is an
-// inactivity timeout. For long-running INSERTs (e.g. INSERT ... SELECT FROM
-// url() in the ClickBench load) ClickHouse stays silent until the operation
-// completes, so any finite timeout eventually trips. 0 disables the idle
-// timeout entirely — TCP keepalive still detects dead connections.
+// The client's timeout counts inactivity, and ClickHouse stays silent during a long INSERT. 0 disables it.
 const NO_REQUEST_TIMEOUT = 0
 
-// @clickhouse/client takes credentials in the URL over username/password and logs
-// a warning for each override, whatever the log level. Leaving out what the URL
-// sets keeps the same credentials without the warnings.
+// The client logs a warning, whatever the log level, for each credential the URL overrides.
 function credentialOptions(config: ClickHouseConfig): { username?: string; password?: string } {
 	const url = URL.canParse(config.url) ? new URL(config.url) : undefined
 	return {
@@ -983,11 +861,7 @@ function credentialOptions(config: ClickHouseConfig): { username?: string; passw
 	}
 }
 
-/**
- * Without keep-alive (cancellation), every query connects within one shared
- * deadline, which a longer limit per address would use up: the client's own
- * agent keeps the runtime's limit. An invalid URL is left for the client to report.
- */
+/** Without keep-alive, every query connects within one shared deadline, so the runtime's limit per address is kept. */
 function agentOptions(url: string, keepAlive = true): { http_agent?: Agent } {
 	if (!keepAlive || !URL.canParse(url)) return {}
 	const fromUrl = urlConnectionOptions(url)
@@ -1013,12 +887,7 @@ export function createStatelessClickHouseClient(
 	})
 }
 
-/**
- * Creates a ClickHouse client that sends one session_id with every request.
- * Use only for workflows that need session state, such as temporary tables or
- * session-level settings. ClickHouse allows only one in-flight query per HTTP
- * session, so callers must serialize all requests made through this client.
- */
+/** ClickHouse allows one in-flight query per session, so callers must serialize their requests. */
 export function createSessionClickHouseClient(
 	config: ClickHouseConfig,
 	clickhouseSettings: ClickHouseSettings = DEFAULT_CLICKHOUSE_SETTINGS,
@@ -1050,8 +919,6 @@ export function createExecutorWithClient(
 	const fireAndForgetClient = createStatelessClickHouseClient(config, {
 		wait_end_of_query: 0,
 	})
-	// Submits with an admission go through their own client, whose agent asks
-	// the admission as each request is created.
 	const admissions = new Map<string, SubmitAdmission>()
 	let admissionClient: ClickHouseClient | undefined
 	let sendQueue: ReturnType<typeof createSendQueue> | undefined
@@ -1059,9 +926,7 @@ export function createExecutorWithClient(
 	let compressedClient: ClickHouseClient | undefined
 	let controlClient: ClickHouseClient | undefined
 
-	// Reads add the progress settings unless the user cannot change settings,
-	// looked up once per executor. A failed lookup is not cached: the database
-	// may not exist yet (#370).
+	// A failed lookup is not cached: the database may not exist yet.
 	let settingsChangeable: Promise<boolean> | undefined
 	function settingsChangeableOnce(): Promise<boolean> {
 		settingsChangeable ??= canChangeSettings(client).catch((error: unknown) => {
@@ -1113,8 +978,7 @@ export function createExecutorWithClient(
 					...credentialOptions(config),
 					application: CHKIT_APPLICATION_ID,
 					request_timeout: NO_REQUEST_TIMEOUT,
-					// The command's own settings carry the durable insert settings,
-					// last; a client default would put them before a profile (#790).
+					// The insert settings go with each command: as client defaults they would come before a settings profile.
 					clickhouse_settings: { wait_end_of_query: 1 },
 					log: SILENT_CLIENT_LOG,
 					...agentOptions(config.url),
@@ -1147,8 +1011,7 @@ export function createExecutorWithClient(
 		commandTracked: (sql, check, beforeAttempt, settings) => command(sql, settings, check, beforeAttempt),
 		async queryControl<T>(sql: string, timeoutMs: number, options?: QueryControlOptions): Promise<T[]> {
 			if (!Number.isFinite(timeoutMs) || !(timeoutMs > 0)) throw new Error('Cancellation deadline expired')
-			// Disable the driver pool: a header override is ignored by the client,
-			// and a pinned socket cannot collect KILL receipts from other members.
+			// No driver pool: a pinned socket cannot collect KILL receipts from other replicas.
 			controlClient ??= createStatelessClickHouseClient(config, DEFAULT_CLICKHOUSE_SETTINGS, { keepAlive: false })
 			const activeClient = controlClient
 			const controller = new AbortController()
@@ -1195,9 +1058,7 @@ export function createExecutorWithClient(
 					format: framed ? 'JSONStrings' : 'JSONEachRow',
 					...(await readOptions(settings)),
 				})
-				// The client's JSONEachRow decoder drops the final row when the
-				// response ends without a newline. Decode every nonempty line,
-				// without rounding 64-bit integers and Decimals (#415).
+				// The client's JSONEachRow decoder drops a final row without a trailing newline.
 				const rows = framed ? (await result.json<T>() as { data: T[] }).data : parseJsonEachRow<T>(await result.text())
 				logProfiling(
 					profiler,
@@ -1223,8 +1084,7 @@ export function createExecutorWithClient(
 		},
 		async *queryBatches<T>(sql: string, settings?: ClickHouseSettings): AsyncGenerator<T[]> {
 			try {
-				// exec, not query: the client's JSONEachRow stream() drops a final
-				// row without a trailing newline, the case query() handles too.
+				// exec, not query: the client's JSONEachRow stream() drops a final row without a trailing newline.
 				const result = await execRead(client, sql, 'JSONEachRow', await readOptions(settings))
 				const decoder = new TextDecoder()
 				let pending = ''
@@ -1311,14 +1171,12 @@ export function createExecutorWithClient(
 		async submit(sql: string, queryId?: string, settings?: ClickHouseSettings, submitOptions?: SubmitOptions): Promise<string> {
 			const admission = submitOptions?.admission
 			const id = queryId ?? crypto.randomUUID()
-			// A query_id in the settings would put a second query_id on the URL, and
-			// the server could run the query under an id queryStatus() never sees (#353).
+			// A query_id in the settings would put a second one on the URL, and queryStatus() could miss the query.
 			const { query_id: _ignored, ...clickhouseSettings } = settings ?? {}
 			let target = fireAndForgetClient
 			const recorded = admission ? recordingAdmission(admission) : undefined
 			let releaseSlot: (() => void) | undefined
-			// One admission per in-flight query id, from the queue on: a second
-			// submit of the same id would share the first one's record.
+			// A second submit of the same id would share the first one's record.
 			if (recorded && admittedIds.has(id)) {
 				throw new Error(`A submit with query id ${id} is already in flight on this executor.`)
 			}
@@ -1331,8 +1189,7 @@ export function createExecutorWithClient(
 				)
 				sendQueue ??= createSendQueue(urlConnectionOptions(config.url).maxOpenConnections)
 				target = admissionClient
-				// Waits for a connection slot here, not in the agent: a stop
-				// refuses a waiting submit before it reaches the agent.
+				// Waits here, not in the agent, so a stop refuses a waiting submit before it reaches the agent.
 				try {
 					releaseSlot = await acquireSendSlot(sendQueue, admission.signal)
 				} catch (error) {
@@ -1342,24 +1199,19 @@ export function createExecutorWithClient(
 				admissions.set(id, recorded.admission)
 			}
 			try {
-				// The slot was granted a turn ago: a stop since then refuses the
-				// submit here, in the turn that would call the driver.
+				// The signal may have aborted since the slot was granted.
 				if (admission?.signal?.aborted) throw sendNotAdmittedError()
 				await target.command({
 					query: sql,
 					query_id: id,
-					// Stored when it finishes, as a command is: an asynchronous INSERT
-					// would finish while its rows are still buffered (#790).
+					// An asynchronous INSERT would finish while its rows are still buffered.
 					clickhouse_settings: withDurableInsertSettings(clickhouseSettings),
 					...(submitOptions?.signal ? { abort_signal: submitOptions.signal } : {}),
 				})
 			} catch (error) {
 				// A refused request was never written, whatever the driver says.
 				if (recorded?.refused() || isSendNotAdmitted(error)) throw sendNotAdmittedError()
-				// The client sends each request once (#767), so a failure before
-				// its first byte proves the query was never sent (#800). A submit
-				// with an admission has its own proof (#765), as chkit-py's
-				// submit_once does: it is left as it was.
+				// The client sends each request once, so a failure before its first byte proves the query was never sent.
 				if (!admission && failedBeforeSending(error)) {
 					throw new SubmitNotSentError(formatConnectionError(error, config.url, config.username) ?? String(error), { cause: error })
 				}
@@ -1374,9 +1226,7 @@ export function createExecutorWithClient(
 			return id
 		},
 		systemTableSource(table: ObservableSystemTable): string {
-			// `config.cluster` is validated at resolveConfig (assertValidClusterName), so it is
-			// safe to interpolate into the single-quoted clusterAllReplicas argument — same
-			// contract as onClusterClause. Never guess a default name like 'cluster'.
+			// resolveConfig validates `config.cluster`, so it is safe to interpolate.
 			if (config.cluster) {
 				return `clusterAllReplicas('${config.cluster}', system.${table})`
 			}
@@ -1385,8 +1235,7 @@ export function createExecutorWithClient(
 		canChangeSettings: settingsChangeableOnce,
 		openConcurrent: () => createStatelessClickHouseExecutor(config),
 		async queryStatus(queryId: string, options?: QueryStatusOptions): Promise<QueryStatus> {
-			// Without clickhouse.cluster, a multi-replica ObsessionDB service still
-			// runs the query on one replica only (#246).
+			// A multi-replica ObsessionDB service runs the query on one replica only.
 			const fanout = await resolveReplicaFanout(this, config.cluster)
 			const from = (table: ObservableSystemTable) =>
 				fanout ? allReplicas(fanout, `system.${table}`) : observableSystemTable(this, table)
@@ -1420,20 +1269,13 @@ export function createExecutorWithClient(
 				if (options?.runningOnly) return { status: 'unknown' }
 
 				const afterTime = options?.afterTime ?? '1970-01-01T00:00:00Z'
-				// event_date prunes query_log's partitions: the entry is logged no earlier
-				// than the query started. A day of slack covers a session time zone other
-				// than the server's; toDate32, as a Date before 1970 wraps around.
-				// A query the server rejected before it started (a syntax error, an
-				// unknown table) is logged as ExceptionBeforeStart: its failure, as
-				// the server recorded it under the id, for a caller whose id names
-				// one attempt alone (#767).
+				// event_date prunes partitions; the day of slack covers a session time zone other than the server's.
+				// toDate32, because a Date before 1970 wraps around.
 				const types = options?.includeBeforeStart
 					? "'QueryFinish', 'ExceptionWhileProcessing', 'ExceptionBeforeStart'"
 					: "'QueryFinish', 'ExceptionWhileProcessing'"
 				const queryLogFrom = from('query_log')
-				// With ExceptionBeforeStart, every entry of the id is read: a
-				// rejected duplicate delivery logs one early, which must not hide
-				// the QueryFinish of the attempt that ran (#767).
+				// Every entry is read: a rejected duplicate delivery must not hide the QueryFinish of the attempt that ran.
 				const log = await readResult(client, {
 					query: `SELECT type, written_rows, written_bytes, query_duration_ms, exception, exception_code, toString(serverUUID()) AS server, toString(event_time_microseconds) AS event_at
 FROM ${queryLogFrom}
@@ -1558,8 +1400,7 @@ WHERE database IN (${quotedDatabases})`,
 export function createClickHouseExecutor(
 	config: ClickHouseConfig,
 ): ClickHouseExecutor {
-	// Default executor is session-bound so DDL-heavy workflows run through a
-	// single ClickHouse HTTP session. Do not issue concurrent queries through it.
+	// Session-bound: do not issue concurrent queries through it.
 	const sessionId = crypto.randomUUID()
 	return createExecutorWithClient(
 		config,
@@ -1597,7 +1438,6 @@ export function createStatelessClickHouseExecutor(
 	)
 }
 
-// @clickhouse/client only accepts a non-empty column list.
 function isNonEmpty<T>(values: T[] | undefined): values is [T, ...T[]] {
 	return values !== undefined && values.length > 0
 }

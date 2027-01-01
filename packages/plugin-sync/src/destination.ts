@@ -6,22 +6,16 @@ import type { DestinationAdapter, Row } from './types.js'
 export { BATCH_ID_COLUMN, RUN_ID_COLUMN, INGESTED_AT_COLUMN, ingestionColumns, rawTable } from '@chkit/core'
 export const REST_COLUMN = '_chkit_rest'
 
-// A type alias (not an interface) so it is assignable to the index-signature Row type.
+// Not an interface: it must be assignable to the index-signature Row type.
 export type RawRow = {
   id: string
   raw: unknown
 }
 
-/** Shape provider objects for a `rawTable` without mapping their fields. */
 export function rawRows<T>(items: readonly T[], id: (item: T) => string): RawRow[] {
   return items.map((item) => ({ id: id(item), raw: item }))
 }
 
-/**
- * A successful synchronous insert response (or an awaited async insert) is the
- * sink evidence ChKit trusts. A missing response stays ambiguous and is retried
- * with the same token.
- */
 export function createClickHouseDestination(executor: ClickHouseExecutor): DestinationAdapter {
   return {
     async insert({ table, rows, token }) {
@@ -43,11 +37,7 @@ export function createClickHouseDestination(executor: ClickHouseExecutor): Desti
   }
 }
 
-/**
- * - Top-level keys the INSERT does not accept move into the table's `_chkit_rest` column as
- *   `{ field: value }`; without that column they fail the stream. Keys inside values are untouched.
- * - Returns the moved field names; rows without unknown keys are returned as they are.
- */
+/** Returns the moved field names. Without a `_chkit_rest` column, unknown top-level keys fail the stream. */
 export function moveUnknownFields(streamId: string, table: TableDefinition, rows: readonly Row[]): { rows: Row[]; fields: string[] } {
   const name = `${table.database}.${table.name}`
   const accepted = new Set([...insertableColumnNames(table), BATCH_ID_COLUMN, RUN_ID_COLUMN, INGESTED_AT_COLUMN])
@@ -72,12 +62,10 @@ export function moveUnknownFields(streamId: string, table: TableDefinition, rows
   return { rows: shaped, fields }
 }
 
-/** - Encode rows individually, including nested bigint, non-finite floats and Maps. */
 export function toJsonRows(rows: readonly Row[]): Row[] {
   return rows.map(toJsonRow)
 }
 
-/** - One shared JSON representation for row transport and content hashing. */
 export function toJsonRow(row: Row): Row {
   return JSON.parse(JSON.stringify(row, encodeJsonValue)) as Row
 }

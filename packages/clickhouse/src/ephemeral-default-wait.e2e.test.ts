@@ -5,8 +5,7 @@ import { renderQualifiedName } from '@chkit/core'
 import { waitForDDLPropagation } from './ddl-propagation.js'
 import { createLiveExecutor, createPrefix, getLiveEnv } from './e2e-testkit.js'
 
-// Local only: ObsessionDB accepts MODIFY COLUMN ... EPHEMERAL <default> without
-// changing the default (https://github.com/obsessiondb/chkit/issues/285).
+// Local only: ObsessionDB accepts MODIFY COLUMN ... EPHEMERAL <default> without changing the default.
 test('an EPHEMERAL default change passes the wait once the server stores it', async () => {
   const env = getLiveEnv()
   const executor = createLiveExecutor(env)

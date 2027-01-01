@@ -8,10 +8,9 @@ import { parseDatafile } from './datafile.js'
 import { identifier, renderQueriesFile, translateEndpoint } from './endpoints.js'
 import type { PipeScope } from './pipes.js'
 
-// The generated queries import '@chkit/core', which does not resolve from a temp dir.
+// '@chkit/core' does not resolve from a temp dir.
 const CORE_ENTRY = join(import.meta.dir, '../../core/src/index.ts')
 
-/** The translated value; a failed translation fails the test with its reasons. */
 function translationValue<T>(translation: { ok: true; value: T } | { ok: false; reasons: string[] }): T {
   if (!translation.ok) throw new Error(`not translated: ${translation.reasons.join('; ')}`)
   return translation.value
@@ -93,7 +92,6 @@ describe('translateEndpoint', () => {
       { name: 'a', type: 'String', required: true, default: 'x' },
       { name: 'n', type: 'Int32', required: true, default: 5 },
     ])
-    // Used twice: hoisted to one const, so the default survives (see 'repeated params').
     expect(translated.ok && translated.value.source).toContain('const top_a = p("a", t.string()).default("x")\n')
     expect(translated.ok && translated.value.paramSets[0]).toEqual({})
     const differing = endpoint(['%', "SELECT {{ String(a, 'x', required=True) }}, {{ String(a, 'y', required=True) }} FROM events"])
@@ -241,7 +239,6 @@ describe('repeated params', () => {
     const translated = endpoint(sql)
     expect(translated.ok).toBe(true)
     const translatedValue = translationValue(translated)
-    // A second endpoint whose export name is the first hoisted const name must not collide with it.
     const otherFile = parseDatafile('endpoints/top_address.pipe', ['NODE e', 'SQL >', '    SELECT 1 FROM events', '', 'TYPE endpoint'].join('\n'))
     const other = translateEndpoint(otherFile, otherFile.nodes[0], scope)
     expect(other.ok && other.value.exportName).toBe('top_address')

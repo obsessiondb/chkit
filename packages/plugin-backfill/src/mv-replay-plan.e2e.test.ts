@@ -29,34 +29,17 @@ import { buildBackfillPlan } from './planner.js'
 import type { Chunk, PlannerQuery } from './chunking/types.js'
 import type { BackfillPlanState } from './types.js'
 
-// ---------------------------------------------------------------------------
-// Regression e2e for chkit#187: an mv_replay backfill of a from-scratch EMPTY
-// aggregate target must plan its chunks against the MV *source* (the table the
-// view reads), not the target. Before the fix, planning introspected the empty
-// target and failed with "No partitions found for <target>".
-//
-// This drives the full path against a live cluster: buildBackfillPlan (schema
-// load → MV detection → source introspection → chunking) followed by
-// executeBackfill running the generated INSERT…SELECTs, then verifies the
-// populated target matches the forward MV output.
-// ---------------------------------------------------------------------------
-
 const SOURCE_ROWS = 4000
 const BUCKETS = 4
-// Replaying a chunk under the same plan id reuses its dedup token. An empty
-// INSERT can record that token, and the next attempt then commits nothing again.
+// An empty INSERT can record its dedup token, and a replay with the same plan id then commits nothing.
 const MAX_EMPTY_CHUNK_REPLAYS = 3
 
-// DDL / inserts / counts go through the session-bound executor (sequential).
 let ddl: ClickHouseExecutor
-// The execute loop submits + polls in parallel; a stateless executor avoids
-// ObsessionDB session-locking errors under concurrency.
+// The execute loop sends parallel queries, which a session-bound executor rejects.
 let runExecutor: ClickHouseExecutor
 let plannerQuery: PlannerQuery
 let liveEnv: LiveEnv
 let db: string
-// Plain MergeTree has one copy of the data. Replicated/Shared engines sync
-// each sampled replica before a chunk reads it, when those commands are granted.
 let replicaVisibility: ReplicaVisibility = { kind: 'single-node', samples: 1 }
 let syncReplicaDenied = false
 let sourceTable: string
@@ -76,16 +59,8 @@ async function aggregateByBucket(fqn: string, valueExpr: string): Promise<Array<
   )
 }
 
-// Chunk queries are fire-and-forget on a stateless client, so each one can
-// land on a different replica than the session that inserted the source.
-// select_sequential_consistency does not fetch parts that were never quorum
-// commits; it only hides or rejects blocks the quorum has not confirmed. A
-// replica that has not attached the partition therefore finishes the INSERT
-// with 0 written rows. Sample a fresh session per active replica, and on
-// replicated/shared engines sync that session's replica before counting.
-// When system.replicas (or SYSTEM SYNC REPLICA) is not granted, this wait
-// only proves one session can see the source. enable_parallel_replicas = 0
-// and the empty-chunk replay below still cover a replica this wait missed.
+// A chunk can land on a replica that has not attached a partition, and finishes there with 0 written rows.
+// select_sequential_consistency does not help: these parts were never quorum commits.
 async function waitUntilSourceVisible(): Promise<void> {
   let readySamples = 0
   const ready = await pollUntil(async () => {
@@ -112,9 +87,7 @@ async function waitUntilSourceVisible(): Promise<void> {
 }
 
 function chunkExecutionSql(planId: string, chunk: Chunk, plan: BackfillPlanState): string {
-  // enable_parallel_replicas is on by default on ObsessionDB. A stale follower
-  // can answer one partition with an empty scan while the coordinator still
-  // reports the query finished. Planning already disables it for the same reason.
+  // A stale follower can answer a partition with an empty scan while the INSERT still reports finished.
   return `${buildChunkExecutionSql({
     planId,
     chunk,
@@ -142,8 +115,7 @@ function writtenRowsByChunk(result: BackfillResult): Record<string, number | und
 }
 
 function schemaSource(): string {
-  // Plain-object definitions (no imports) so loadSchemaDefinitions can evaluate
-  // the file straight from a temp dir, matching the unit-test convention.
+  // No imports: loadSchemaDefinitions evaluates the file from a temp dir.
   return `export const events_target = {
   kind: 'table',
   database: '${db}',
@@ -182,7 +154,6 @@ beforeAll(async () => {
   sourceFqn = `${db}.${sourceTable}`
   targetFqn = `${db}.${targetTable}`
 
-  // Partitioned source with real data.
   await ddl.command(`
     CREATE TABLE IF NOT EXISTS ${sourceFqn} (
       id UInt64,
@@ -192,7 +163,6 @@ beforeAll(async () => {
     PARTITION BY bucket
     ORDER BY id
   `)
-  // Aggregate target that starts EMPTY — the scenario the bug blocked.
   await ddl.command(`
     CREATE TABLE IF NOT EXISTS ${targetFqn} (
       bucket UInt8,
@@ -237,22 +207,14 @@ afterAll(async () => {
 
 describe('e2e: mv_replay backfill of an empty aggregate target (chkit#187)', () => {
   test('plans from the source, then executeBackfill populates the empty target to match the forward MV', async () => {
-    // Confirm the target really is empty before we plan against it.
     expect(await aggregateByBucket(targetFqn, 'sum(total)')).toHaveLength(0)
 
     const config = resolveConfig({ schema: './schema.ts', metaDir: './chkit/meta' })
 
-    // Size chunks so each source partition is one chunk (partition-aligned, no
-    // intra-partition range splitting) — the same shape the copy e2e uses. This
-    // keeps the test on the part the fix touches (source introspection + the
-    // per-partition INSERT…SELECT) rather than the sort-key splitter.
-    // Planning reads the source's parts on whichever replica answers, so poll
-    // until every replica lists every partition (#718). One replica that has
-    // not loaded the inserted parts yet would otherwise size or plan too few.
+    // Planning reads the parts of whichever replica answers, so wait until each lists every partition.
     const fanout = await resolveReplicaFanoutOrThrow(ddl)
     const replicas = fanout?.replicas ?? 1
-    // Through view(): reading system.parts itself across replicas needs a
-    // grant on every column, which ObsessionDB users lack.
+    // Reading system.parts itself across replicas needs a grant that ObsessionDB users lack.
     const partsSql = `SELECT hostName() AS replica, data_uncompressed_bytes, partition FROM system.parts WHERE database = '${db}' AND table = '${sourceTable}' AND active = 1`
     const parts = await pollUntil(
       () =>
@@ -272,8 +234,6 @@ describe('e2e: mv_replay backfill of an empty aggregate target (chkit#187)', () 
 
     const opts = PlanSchema.parse({ target: targetFqn, maxChunkBytes: uncompressedBytes })
 
-    // The bug: this threw "No partitions found for <target>". Now it plans off
-    // the source instead.
     const output = await buildBackfillPlan({
       opts,
       configPath,
@@ -284,10 +244,8 @@ describe('e2e: mv_replay backfill of an empty aggregate target (chkit#187)', () 
 
     const plan: BackfillPlanState = output.plan
     expect(plan.execution.mode).toBe('mv_replay')
-    // Chunk plan is sourced from the MV's FROM table, not the empty target.
     expect(plan.chunkPlan.table.database).toBe(db)
     expect(plan.chunkPlan.table.table).toBe(sourceTable)
-    // One chunk per source partition — a real multi-chunk plan over the source.
     expect(plan.chunkPlan.chunks.length).toBe(BUCKETS)
 
     const runChunks = (planId: string, chunkIds: string[]) => executeBackfill({
@@ -303,16 +261,12 @@ describe('e2e: mv_replay backfill of an empty aggregate target (chkit#187)', () 
       pollIntervalMs: 1500,
     })
 
-    // The source insert has already returned, but another replica may not
-    // have attached those parts yet. Sync and count before any chunk reads.
     await waitUntilSourceVisible()
 
     let result = await runChunks(plan.planId, plan.chunkPlan.chunks.map((chunk) => chunk.id))
     const writtenAttempts = [writtenRowsByChunk(result)]
     let missing = emptyChunkIds(result)
     for (let attempt = 1; missing.length > 0 && attempt <= MAX_EMPTY_CHUNK_REPLAYS; attempt++) {
-      // A new plan id is a new query id and a new dedup token. Reusing the
-      // token from the empty INSERT would commit another 0-row replay.
       await waitUntilSourceVisible()
       const retry = await runChunks(`${plan.planId}-r${attempt}`, missing)
       expect(retry.failed).toBe(0)
@@ -327,12 +281,9 @@ describe('e2e: mv_replay backfill of an empty aggregate target (chkit#187)', () 
     expect(failed).toBe(0)
     expect(completed).toBe(plan.chunkPlan.chunks.length)
 
-    // Per-bucket values must match a forward run of the MV over the whole source.
     const expected = await aggregateByBucket(sourceFqn, 'sum(id)')
     expect(expected).toHaveLength(BUCKETS)
-    // Poll the target read too: a finished INSERT's parts can still be
-    // settling on the replica serving the SELECT. Data that never landed
-    // still fails the diff below instead of being waited away.
+    // A finished INSERT's parts can still be settling on the replica that serves the SELECT.
     const actual = await pollUntil(
       () => aggregateByBucket(targetFqn, 'sum(total)'),
       (rows) => Bun.deepEquals(rows, expected),

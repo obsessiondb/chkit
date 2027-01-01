@@ -65,7 +65,6 @@ export async function refreshRegistryReleases(input: ReleaseOptions & { names?: 
   }
   const catalog = { ...context.catalog, items: context.catalog.items.filter((item) => names.includes(item.name)) }
   const artifacts = await buildArtifacts({ ...context, catalog })
-  // Build and validate every selected draft before writing any release artifact.
   await Promise.all([...artifacts.keys()].map((path) => assertProjectPath(context.repoRoot, join(context.repoRoot, path))))
   for (const [path, content] of artifacts) {
     const target = join(context.repoRoot, path)

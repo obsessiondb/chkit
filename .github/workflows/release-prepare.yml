@@ -1,7 +1,5 @@
 name: "Release: prepare"
 
-# Serialize automatic refreshes with admin dispatches, including pending
-# stable requests. Each run checks out current main, even on a retry.
 on:
   push:
     branches: [main]
@@ -50,7 +48,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bun run release:prepare ${{ github.event_name == 'push' && '--auto' || inputs.channel == 'stable' && '--stable' || '' }}
 
-      # Dispatch directly so neither needs approval for a bot-created PR.
+      # Bot-created PRs would need approval to run these, so dispatch them.
       - name: Run CI and the code review on the release branch
         if: steps.prepare.outputs.branch != ''
         env:

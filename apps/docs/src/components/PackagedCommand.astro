@@ -141,7 +141,6 @@ const entries = pms.map((pm) => ({ pm, command: commandFor(pm) }));
 				pane.hidden = !isMatch;
 				if (isMatch) matched = true;
 			});
-			// Fallback: if selected PM doesn't exist on this instance, show the first pane.
 			if (!matched) {
 				const first = group.querySelector<HTMLElement>('[data-pm-pane]');
 				if (first) first.hidden = false;

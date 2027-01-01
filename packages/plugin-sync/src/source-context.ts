@@ -186,8 +186,7 @@ function delegate<T>(frame: AttemptFrame, operation: () => Promise<T>): Promise<
   return child
 }
 
-// A decoder can lock its stream and then be interrupted. Keep a handle on the source
-// so even transports that ignore abort after headers cannot outlive the permit.
+// A decoder can lock its stream and be interrupted, and some transports ignore abort after headers.
 function scopeBody(response: Response, body: NonNullable<Response['body']>, signal: AbortSignal, onFailure: () => void) {
   let complete = false
   const reader = body.getReader()
@@ -218,7 +217,7 @@ function scopeBody(response: Response, body: NonNullable<Response['body']>, sign
   return { response: scoped, cancel }
 }
 
-// Preserve the original Response without also allocating a contiguous copy of its body.
+// Avoids a second, contiguous copy of the body.
 async function bufferResponse(response: Response) {
   const reader = response.clone().body?.getReader()
   if (!reader) return

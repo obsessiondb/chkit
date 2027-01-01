@@ -1,5 +1,5 @@
 export interface BoundedQueue<T> {
-  /** Waits while the queue is full, which is what applies backpressure to the reader. */
+  /** Waits while the queue is full. */
   push(item: T, signal: AbortSignal): Promise<void>
   /** Resolves `undefined` once the queue is closed and drained. */
   pop(signal: AbortSignal): Promise<T | undefined>

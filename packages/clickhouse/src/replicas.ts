@@ -1,12 +1,7 @@
 import { STRICT_READ_SETTINGS } from '@chkit/core'
 import type { ClickHouseExecutor } from './index.js'
 
-/**
- * A target whose requests a load balancer spreads over several replicas, such
- * as a multi-replica ObsessionDB service. A read there answers from whichever
- * replica it lands on, which may not have applied the latest DDL or journal
- * write yet, so chkit reads every replica through `clusterAllReplicas` instead.
- */
+/** A read through a load balancer may land on a replica that has not applied the latest DDL or journal write. */
 export interface ReplicaFanout {
   cluster: string
   replicas: number
@@ -17,13 +12,7 @@ const DEFAULT_CLUSTER = 'default'
 
 const probes = new WeakMap<ClickHouseExecutor, Map<string, Promise<ReplicaFanout | undefined>>>()
 
-/**
- * Counts the replicas of `cluster` (default `default`) once per executor.
- * Returns undefined for a single replica, or when the cluster does not exist
- * or the user cannot query it, so callers keep their single-replica path. Any
- * other failure also returns undefined, but is not cached: the next call
- * probes again.
- */
+/** Undefined for a single replica, a missing cluster or a user that cannot query it. Other failures are not cached. */
 export function resolveReplicaFanout(
   executor: ClickHouseExecutor,
   cluster: string = DEFAULT_CLUSTER,
@@ -31,11 +20,7 @@ export function resolveReplicaFanout(
   return resolveReplicaFanoutOrThrow(executor, cluster).catch(() => undefined)
 }
 
-/**
- * resolveReplicaFanout for a caller that must not take a failed probe for a
- * single replica (#700): a failure other than a missing cluster or a user
- * that cannot query it rejects, and is not cached.
- */
+/** For a caller that must not take a failed probe for a single replica. */
 export function resolveReplicaFanoutOrThrow(
   executor: ClickHouseExecutor,
   cluster: string = DEFAULT_CLUSTER,
@@ -55,7 +40,6 @@ export function resolveReplicaFanoutOrThrow(
   return probe
 }
 
-/** `source` read on every replica, e.g. `allReplicas(fanout, 'system.tables')`. */
 export function allReplicas(fanout: ReplicaFanout, source: string): string {
   return `clusterAllReplicas(${stringLiteral(fanout.cluster)}, ${source})`
 }
@@ -77,16 +61,8 @@ async function probeReplicas(
 }
 
 /**
- * Whether every replica of `cluster` (default `default`) can be read, for a
- * caller that must prove a query runs, or ran, on no replica (#765). The
- * probe reads every replica with `skip_unavailable_shards = 0`, so a replica
- * that does not answer fails it instead of being left out:
- * - `fanout`: every replica answered; read them through `clusterAllReplicas`.
- *   One host is never taken for a single-node target: the fan-out reads it.
- * - `partial`: the cluster does not exist, the user may not query it, or the
- *   probe returned no replica count. A local read sees one replica of an
- *   unknown number, and a row it does not find may be on another.
- * Any other failure, an unavailable replica included, rejects. Not cached.
+ * For a caller that must prove a query runs on no replica, so an unavailable replica rejects.
+ * `partial`: the cluster is missing or unreadable, so a row that a local read does not find may be on another replica.
  */
 export type ReplicaAccess =
   | { kind: 'fanout'; fanout: ReplicaFanout }
@@ -117,10 +93,7 @@ export async function probeReplicaAccess(
   return { kind: 'fanout', fanout: { cluster, replicas } }
 }
 
-/**
- * Whether `error` says the cluster does not exist (CLUSTER_DOESNT_EXIST, or
- * BAD_GET on older servers).
- */
+/** CLUSTER_DOESNT_EXIST, or BAD_GET on older servers. */
 function isMissingCluster(error: unknown): boolean {
   if (!(error instanceof Error)) return false
   const code = 'code' in error ? String(error.code) : ''
@@ -128,7 +101,6 @@ function isMissingCluster(error: unknown): boolean {
   return /CLUSTER_DOESNT_EXIST|Requested cluster '.*' not found/.test(error.message)
 }
 
-/** Whether `error` says the user may not query the cluster (ACCESS_DENIED). */
 function isAccessDenied(error: unknown): boolean {
   if (!(error instanceof Error)) return false
   const code = 'code' in error ? String(error.code) : ''

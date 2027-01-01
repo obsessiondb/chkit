@@ -15,7 +15,6 @@ interface CursorPage {
   readonly next?: string | null | undefined
 }
 
-/** Consume every page sequentially. Only null or a missing continuation ends the read. */
 export function forEachPage<Page extends CursorPage, E, R, E2, R2>(
   fetchPage: (cursor: string | undefined) => Effect.Effect<Page, E, R>,
   consume: (page: Page) => Effect.Effect<void, E2, R2>,

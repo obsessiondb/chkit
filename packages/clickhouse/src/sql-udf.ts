@@ -39,7 +39,7 @@ export function parseSQLUDF(query: string): SQLUDF | undefined {
 	if (tail[0]?.text !== '-' || tail[1]?.text !== '>') return undefined
 	const body = query.slice(end + 1 + tail[1].end).trim()
 	const bodyTokens = tokenizeSQL(body).filter((token) => !isTrivia(token))
-	// Nested scopes need a full AST binder. Keep unsupported definitions intact.
+	// Nested scopes need a full AST binder, so these definitions stay as they are.
 	if (
 		bodyTokens.some(
 			(token, i) =>
@@ -111,7 +111,7 @@ export function expandSQLUDFs(
 			const replacement = expand(body, new Set([...active, name]), depth + 1)
 			if (replacement === undefined) return undefined
 			const following = tokens.find((part) => part.start > end)
-			// Older server formatters retain redundant grouping around whole expressions.
+			// Older servers keep redundant grouping around whole expressions.
 			const delimited =
 				['SELECT', '(', ',', '['].includes(
 					tokens[i - 1]?.text.toUpperCase() ?? '',

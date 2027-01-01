@@ -1,12 +1,6 @@
 name: Preview
 
-# Publishes every package from each push to main to pkg.pr.new (not npm), so
-# unreleased main can be installed without adding versions to the registry:
-#
-#   bun add -d https://pkg.pr.new/chkit@<sha>   # or @main for the latest
-#
-# pkg.pr.new rewrites sibling @chkit/* dependencies to the same commit's
-# previews. Requires the pkg.pr.new GitHub App on the repository.
+# pkg.pr.new, not npm. Requires the pkg.pr.new GitHub App on the repository.
 
 on:
   push:

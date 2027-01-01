@@ -1,33 +1,4 @@
 #!/usr/bin/env bun
-/**
- * Release guard (output side) — post-pack smoke test.
- *
- * Packs every publishable package into a tarball, reads the package.json that
- * would actually be published, applies the SAME workspace resolution the
- * publish step uses, and asserts that every internal dependency resolves to
- * the CURRENT workspace version — with no leftover `workspace:` specifier and
- * no stale pin left behind.
- *
- * This is the end-to-end check that would have caught chkit@0.1.0-beta.27
- * shipping with @chkit/plugin-obsessiondb pinned to beta.26: the source guard
- * (check-workspace-deps) proves the inputs are right; this proves the packed
- * OUTPUT is right, exercising the real pack path.
- *
- * It also asserts that no `source` export condition (`./src/*.ts`, load-bearing
- * for in-repo typecheck against unbuilt siblings) is actually shipped in the
- * tarball. The `source` condition stays in the published package.json — Node,
- * Bun, and tsc all ignore it and fall through to `types`/`default` (dist) — but
- * the file it points at must never ship, or a bundler that honors `source`
- * would load untranspiled TypeScript. This is the guard for that invariant.
- *
- * Run after `build`, before publish.
- *
- * Follow-up (out of scope here, needs a live service + credentials): an
- * end-to-end `chkit query` smoke test that installs the packed CLI tarball
- * and runs `SELECT 1` against a real ObsessionDB service. That would also
- * have caught the original serviceId -> serviceSlug contract break, not just
- * the version skew.
- */
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -91,25 +62,12 @@ function main(): void {
 	)
 }
 
-/** A packed tarball: its published package.json plus the files it ships. */
 interface PackedTarball {
 	manifest: PackageJson
-	/** Paths relative to the package root, e.g. `dist/index.js`, `package.json`. */
 	entries: string[]
 }
 
-/**
- * Packs a package exactly as the release script publishes it and returns the
- * package.json inside the tarball along with the list of shipped files.
- *
- * Mirrors scripts/manual-release.ts: resolve every `workspace:` specifier to
- * the current workspace version on disk, `npm pack`, then restore the original
- * source. The pre-resolution is the ONLY thing that makes the publish correct:
- * `npm pack`/`npm publish` copy `workspace:*` into the tarball verbatim, and
- * `bun pm pack` resolves it to a STALE lockfile version (oven-sh/bun#24687).
- * Packing with npm — the publisher — means a specifier the resolver misses
- * surfaces here as an unresolved `workspace:` instead of being papered over.
- */
+/** Packs with npm, not Bun: `bun pm pack` resolves `workspace:*` to a stale lockfile version (oven-sh/bun#24687). */
 function packAndReadManifest(
 	wsPkg: WorkspacePackage,
 	workspaceVersions: Map<string, string>,
@@ -132,7 +90,6 @@ function packAndReadManifest(
 	}
 }
 
-/** Packs the package as-is on disk and returns its manifest and file list. */
 function packAndExtract(wsPkg: WorkspacePackage): PackedTarball {
 	const outDir = mkdtempSync(join(tmpdir(), 'chkit-pack-'))
 
@@ -174,7 +131,6 @@ function packAndExtract(wsPkg: WorkspacePackage): PackedTarball {
 		)
 	}
 
-	// npm tarballs always nest sources under a top-level `package/` directory.
 	const entries = listed.stdout
 		.split('\n')
 		.map((line) => line.trim())
@@ -226,7 +182,6 @@ function findStaleInternalDeps(
 	return issues
 }
 
-/** Collects every `source` condition target declared anywhere in `exports`. */
 function collectSourceTargets(node: ExportsField | undefined): string[] {
 	if (!node || typeof node === 'string') return []
 
@@ -241,12 +196,7 @@ function collectSourceTargets(node: ExportsField | undefined): string[] {
 	return targets
 }
 
-/**
- * Asserts no `source` export target (`./src/*.ts`) is actually shipped in the
- * tarball. The condition itself stays in package.json — consumers ignore it —
- * but the file it points at must not ship, or a bundler honoring `source` would
- * load untranspiled TypeScript instead of the built `dist` output.
- */
+/** A bundler that honors the `source` condition would load a shipped `./src/*.ts` instead of `dist`. */
 function findShippedSourceExports(
 	manifest: PackageJson,
 	entries: string[],

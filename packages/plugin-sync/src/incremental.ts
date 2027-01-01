@@ -17,26 +17,26 @@ export type TimestampWindowOptions =
   | {
       /** Lower bound of the first sync. Overlap applies only to later runs. */
       start: Date
-      /** Milliseconds to re-read before the committed watermark. Defaults to zero. */
+      /** Re-read this far before the committed watermark. Defaults to 0. */
       overlapMs?: number
       from?: never
     }
   | {
-      /** Custom lower bound; this selection input is never persisted as the watermark. */
+      /** Custom lower bound; never persisted as the watermark. */
       from(input: { watermark: Date | undefined; cutoff: Date }): Date
       start?: never
       overlapMs?: never
     }
 
 export interface CursorStateOptions<TState> {
-  /** Stable strategy identifier stored in the checkpoint envelope. */
+  /** Stored in the checkpoint; keep it stable. */
   id: string
   version: number
-  /** Validate committed state. Throw when it must not be reinterpreted. */
+  /** Validates committed state. Throw when it must not be reinterpreted. */
   parse(raw: unknown): TState
 }
 
-/** No incremental selection: every execution reads the whole source. */
+/** Every execution reads the whole source. */
 export function fullSync(): IncrementalStrategy<undefined, undefined> {
   return {
     id: 'chkit.full_sync',
@@ -46,11 +46,7 @@ export function fullSync(): IncrementalStrategy<undefined, undefined> {
   }
 }
 
-/**
- * Bundled timestamp strategy. The upper bound is fixed to the execution cutoff
- * and `range.to` becomes the committed watermark only after the whole window
- * has sink evidence.
- */
+/** The execution cutoff becomes the watermark only after the whole window has been written. */
 export function timestampWindow(
   options: TimestampWindowOptions
 ): IncrementalStrategy<TimestampWindowState, TimestampRange> {
@@ -89,11 +85,7 @@ export function timestampWindow(
   }
 }
 
-/**
- * Generic provider-owned state (compound cursor, change token, snapshot id…).
- * The reader receives the committed state as its selection and advances it by
- * yielding chunks that carry complete candidate state.
- */
+/** For provider-owned state (compound cursor, change token, snapshot id). Each chunk must carry the complete state. */
 export function cursorState<TState>(options: CursorStateOptions<TState>): IncrementalStrategy<TState, TState | undefined> {
   return {
     id: options.id,

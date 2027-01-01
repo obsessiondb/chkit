@@ -11,9 +11,7 @@ export interface IntrospectedView extends ViewSecurity {
   kind: 'view' | 'materialized_view'
   database: string
   name: string
-  /** The SELECT as ClickHouse stores it (`system.tables.as_select`). */
   query: string
-  /** The `TO` target of a materialized view, when it has one. */
   to?: { database: string; name: string }
   refresh?: MaterializedViewRefresh
   unmanagedClauses: UnmanagedClause[]
@@ -27,12 +25,7 @@ interface SystemViewRow {
   ddl: StoredSQL
 }
 
-/**
- * The views and materialized views in `databases`, with the query ClickHouse
- * stores for each. ClickHouse qualifies unqualified table names in that query
- * with the database the view was created from, so `FROM events` comes back as
- * `FROM analytics.events`.
- */
+/** ClickHouse qualifies table names with the view's database: `FROM events` comes back as `FROM analytics.events`. */
 export async function listViewDetails(
   executor: Pick<ClickHouseExecutor, 'query'>,
   databases: string[],

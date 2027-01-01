@@ -8,11 +8,7 @@ import { digest, updateDigest } from './journal-records.js'
 
 const CHUNK_CHARS = 8 * 1024 * 1024
 
-/**
- * digest() of every added line in sorted order. Past one chunk, sorted chunks
- * spill to a temporary directory and merge back from disk, so memory holds one
- * chunk rather than every line. Lines must not contain line breaks.
- */
+/** Spills sorted chunks to disk, so memory holds one chunk. Lines must not contain line breaks. */
 export async function sortedDigest(fill: (add: (line: string) => void) => Promise<void>): Promise<string> {
   let directory: string | undefined
   const runs: string[] = []

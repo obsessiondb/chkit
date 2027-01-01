@@ -16,7 +16,6 @@ export class JsonShapeError extends Data.TaggedError('JsonShapeError')<{
 type Guard<S extends Schema.Constraint> =
   [S['Encoded'], S['Type']] extends [S['Type'], S['Encoded']] ? unknown : never
 
-/** Check a parsed response without projecting it. Effect inputs must already produce JSON inside the attempt. */
 export function json<S extends Schema.Constraint, E = never, R = never>(
   label: string,
   options: { replay: 'safe' | 'never'; schema: S & Guard<S> },
@@ -42,7 +41,7 @@ function failurePath(schema: Schema.Constraint, value: unknown) {
   const path: (string | number)[] = []
   if (Result.isSuccess(result)) return path
   let issue: SchemaIssue.Issue = result.failure.issue
-  // Only report declared fields and array positions. Record keys can contain provider data.
+  // Record keys can contain provider data, so only declared fields and array positions are reported.
   while (issue._tag === 'Composite') {
     const { ast, issues } = issue
     const first: SchemaIssue.Issue = issues[0]

@@ -8,9 +8,7 @@ const SINK_EVIDENCE = new Set(['', 'clickhouse_ack', 'none_required'])
 
 export interface ValidatedJournalHistory {
   checkpoint: CommittedCheckpoint
-  /** All self-contained valid prefixes, including overlapping sibling runs. */
   rows: JournalRow[]
-  /** A deterministic evidence fingerprint, not an authority for freshness. */
   headHash: string
   problems: string[]
 }
@@ -42,7 +40,6 @@ interface Candidate {
   ordinal: number
 }
 
-/** Project independent run histories from one immutable-part snapshot. */
 export function validateJournalHistory(snapshot: readonly JournalRow[], namespaceId: string): ValidatedJournalHistory {
   const problems = new Set<string>()
   const runs = prepareRuns(snapshot, namespaceId, problems)
@@ -50,14 +47,12 @@ export function validateJournalHistory(snapshot: readonly JournalRow[], namespac
   const rows: JournalRow[] = []
   const candidates: Candidate[] = []
 
-  // Beta.9 allocated a shared sequence without recording its baseline. Its
-  // unambiguous contiguous prefix can be adopted; a fork cannot name a winner.
+  // Beta.9 shared one sequence without recording its baseline: its contiguous prefix can be adopted, a fork cannot.
   const legacy = runs.filter((run) => !run.modern && run.header === undefined)
   const legacyRows = legacyPrefix(legacy, problems)
   if (legacyRows.length > 0) projectRun(legacyRows, emptyCheckpoint(), 0, known, rows, candidates, problems)
 
-  // A header names immutable checkpoint and successful-cycle facts. Resolve
-  // parents before children regardless of physical insertion or query order.
+  // Parents resolve before children, regardless of insertion or query order.
   const ready: PreparedRun[] = []
   const missing = new Map<PreparedRun, Set<string>>()
   const waiters = new Map<string, Set<PreparedRun>>()
@@ -98,7 +93,7 @@ export function validateJournalHistory(snapshot: readonly JournalRow[], namespac
   return { checkpoint: selectCheckpoint(candidates), rows: canonical, headHash: extendHeadHash('', canonical), problems: [...problems].sort() }
 }
 
-/** Hash canonical logical facts; append time and exact physical retries do not affect it. */
+/** Append time and exact physical retries must not affect the hash. */
 export function extendHeadHash(previousHash: string, rows: readonly JournalRow[]): string {
   const unique = new Map(rows.map((row) => [`${row.run_id}\0${row.event_seq}\0${row.event_id}\0${row.payload_hash}`, row]))
   return [...unique.values()].sort(compareRows).reduce((hash, row) => digest([hash, row.run_id, row.event_id, row.payload_hash]), previousHash)
@@ -245,8 +240,7 @@ function projectRun(
       publish?.(identity)
     }
     latest = { checkpoint: { ...checkpoint }, depth, startedAt: startedAt ?? normalizeTimestamp(row.event_at), runId: row.run_id, ordinal: seq }
-    // Every advancing timestamp watermark is a completed, receipt-backed
-    // interval, even if a later interval in this run rewinds its range.
+    // Every advancing watermark is a completed interval, even if a later one in this run rewinds its range.
     if (identity !== '' && timestampWatermark(checkpoint) !== undefined) candidates.push(latest)
   }
   if (latest) candidates.push(latest)
@@ -352,7 +346,7 @@ function parseObject(json: string, label: string, problems: Set<string>): Record
     const value: unknown = JSON.parse(json)
     if (isObject(value)) return value
   } catch {
-    // Invalid evidence is diagnosed and its uncertain suffix is replayed.
+    // Reported below.
   }
   problems.add(label)
   return undefined
