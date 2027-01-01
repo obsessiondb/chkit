@@ -324,7 +324,7 @@ SETTINGS index_granularity = 1`
     if (Number.isFinite(version)) newestVersion.set(name, Math.max(newestVersion.get(name) ?? version, version))
   }
 
-  /** Only a write creates or alters the journal, so status, check and migrate (plan) run as a read-only user. */
+  /** Only a write creates a missing journal, so reads work for a read-only user. Even a read must upgrade a journal that predates per-operation tracking. */
   async function ensureTable(create: boolean): Promise<void> {
     if (bootstrapped || (tableMissing && !create)) return
     debug('journal', `probing journal table "${journalTable}"`)

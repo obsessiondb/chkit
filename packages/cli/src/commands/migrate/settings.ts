@@ -50,7 +50,7 @@ export function parseSettingFlags(values: readonly string[] | undefined): ClickH
   return settings
 }
 
-/** The URL settings go last, so a `--setting profile` cannot change them. */
+/** Explicit flags win. Settings only the URL has go after them, so a `--setting profile` cannot change them. */
 export function mergeMigrationSettings(
   flagSettings: ClickHouseSettings | undefined,
   urlSettings: ClickHouseSettings | undefined,
