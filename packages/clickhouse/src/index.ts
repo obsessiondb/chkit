@@ -210,7 +210,7 @@ export interface ClickHouseExecutor {
 	/** Returns the query id without waiting for completion. `queryId` is generated when omitted. */
 	submit(sql: string, queryId?: string, settings?: ClickHouseSettings, options?: SubmitOptions): Promise<string>
 
-	/** Set when `submit` sends its request once. Backfill proves a failure only for an attempt sent this way. */
+	/** Set only when `submit` sends at most once per query id and asks `options.admission` as it creates the request. */
 	readonly submitSendsOnce?: boolean
 
 	/**

@@ -59,7 +59,8 @@ const STRICT_RESULTS = {
 
 /**
  * Inserts immutable observations only if their key is absent; an entity key without a version discards updates.
- * Only plain MergeTree in an Atomic database on one pinned server, and all writers must share the executor and process.
+ * Only plain MergeTree in an Atomic database on one pinned server. All writers must share the process, the executor,
+ * the key policy and one installed copy of this package.
  * Before a restart, stop old publishers and wait for their server queries: cancellation cannot undo writes.
  * Setup and recovery: https://chkit.obsessiondb.com/api-sync/loading/
  */

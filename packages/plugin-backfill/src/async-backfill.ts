@@ -277,7 +277,8 @@ const FAILURE_TYPES = new Set(['ExceptionBeforeStart', 'ExceptionWhileProcessing
 
 /**
  * Reads every row of the id: a QueryStart and a QueryFinish can share an event_time second.
- * Only a failure on every replica, of an attempt sent once that wrote no row, proves that a replay cannot duplicate rows.
+ * Only the failure of an attempt sent once that wrote no row proves that a replay cannot duplicate rows. Every replica must
+ * be read for conflicting rows, though only the one that ran the attempt logs its failure.
  * An empty query_log proves nothing: logs can flush late, or not at all.
  */
 function classifyAttempt(
